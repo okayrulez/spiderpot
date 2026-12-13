@@ -110,13 +110,15 @@ class DirectHostTests(unittest.TestCase):
         self.host.presence.live_until = time.monotonic() + 90
         return self.host.presence
 
-    def test_account_ticket_streams_without_pairing_and_never_accepts_input(self):
+    def test_account_viewer_requires_explicit_consent_per_session(self):
         self.attach_account()
-        self.host.set_control(True)  # Even if the existing QR peer has been granted control.
+        self.assertFalse(self.host.set_control(True))  # No pre-authorization.
         hello = {"type": "hello", "ticket": "T"*43}
         with patch("spiderpot_account._post", side_effect=[{"ok": True}, AccountError("invalid_ticket")]) as post:
             with self.dial() as connection:
-                self.assertTrue(exchange(connection, hello)[0]["ok"])
+                handshake = exchange(connection, hello)[0]
+                self.assertTrue(handshake["ok"])
+                self.assertIs(handshake["control"], False)
                 post.assert_called_once_with("computers/consume", {"pin": self.host.pin, "ticket": hello["ticket"]},
                                              self.host.presence.account)
                 response, frame = exchange(connection, {"type": "frame"})
@@ -127,11 +129,21 @@ class DirectHostTests(unittest.TestCase):
                     self.assertEqual(exchange(connection, {"type": "input", "action": action})[0]["error"],
                                      "input_disabled")
                 self.assertFalse(self.events)
+                self.assertFalse(self.host.set_control(True, session=object()))
+                self.assertTrue(self.host.set_control(True, session=self.host.session))
+                self.assertTrue(exchange(connection, {"type": "frame"})[0]["control"])
+                command = {"type": "input", "action": "scroll", "x": 0.1, "y": 0.9, "dy": -1}
+                self.assertTrue(exchange(connection, command)[0]["ok"])
+                self.host.set_control(False)
+                self.assertFalse(exchange(connection, command)[0]["ok"])
+                self.assertEqual(self.events, [command])
+                self.assertTrue(self.host.set_control(True))
                 with self.dial() as second:
                     self.assertEqual(exchange(second, hello)[0]["error"], "busy")
             deadline = time.monotonic() + 2
             while self.host.connected and time.monotonic() < deadline:
                 time.sleep(0.01)
+            self.assertFalse(self.host.control)
             with self.dial() as replay:
                 self.assertEqual(exchange(replay, hello)[0]["error"], "invalid_ticket")
             self.assertEqual(post.call_count, 2)
@@ -151,12 +163,47 @@ class DirectHostTests(unittest.TestCase):
             with self.dial() as connection:
                 self.assertTrue(exchange(connection, {"type": "hello", "token": token})[0]["ok"])
 
+    def test_account_access_window_permission_excludes_qr_and_expires_on_stop(self):
+        self.assertFalse(self.host.set_account_control(True))
+        self.attach_account()
+        self.assertTrue(self.host.set_account_control(True))
+        event = {"type": "input", "action": "enter"}
+        with self.dial() as connection:
+            token = exchange(connection, {"type": "pair", "code": self.host.pairing_code()})[0]["token"]
+        with self.dial() as qr:
+            self.assertTrue(exchange(qr, {"type": "hello", "token": token})[0]["ok"])
+            self.assertFalse(exchange(qr, {"type": "frame"})[0]["control"])
+            self.assertFalse(exchange(qr, event)[0]["ok"])
+            old_session = self.host.session
+        deadline = time.monotonic() + 3
+        while self.host.connected and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(self.host.account_control)
+        with patch("spiderpot_account._post", return_value={"ok": True}), self.dial() as account:
+            hello = exchange(account, {"type": "hello", "ticket": "T"*43})[0]
+            self.assertIs(hello["control"], False)
+            self.assertTrue(exchange(account, {"type": "frame"})[0]["control"])
+            self.assertFalse(self.host.set_control(True, session=old_session))
+            self.assertTrue(exchange(account, event)[0]["ok"])
+            self.host.revoke_control()
+            self.assertFalse(exchange(account, event)[0]["ok"])
+            self.assertEqual(self.events, [event])
+            self.host.set_account_control(True)
+        self.host.close()
+        self.assertFalse(self.host.account_control)
+        self.assertFalse(self.host.set_account_control(True))
+        self.host = self.start()
+        self.attach_account()
+        self.assertFalse(self.host.account_control)
+
     def test_temporary_capture_error_recovers_and_lease_expiry_stops_frames(self):
         presence = self.attach_account()
         self.host.capture = Mock(side_effect=[OSError(), b"synthetic-frame"])
         with patch("spiderpot_account._post", return_value={"ok": True}), self.dial() as connection:
             self.assertTrue(exchange(connection, {"type": "hello", "ticket": "T"*43})[0]["ok"])
+            self.assertTrue(self.host.set_control(True))
             self.assertEqual(exchange(connection, {"type": "frame"})[0]["error"], "screen_unavailable")
+            self.assertFalse(self.host.control)
             self.assertEqual(exchange(connection, {"type": "frame"})[1], b"synthetic-frame")
             presence.live_until = time.monotonic() - 1
             self.assertEqual(exchange(connection, {"type": "frame"})[0]["error"], "account_unavailable")

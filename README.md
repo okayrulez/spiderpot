@@ -2,26 +2,27 @@
 
 Windows için üç masaüstü tuzağı, özelleştirilebilir kısayollar ve isteğe bağlı yerel kamera fotoğrafları.
 
-## Windows x64 · 1.0.14 beta
+## Windows x64 · 1.0.16 beta
 
-[QR eşleştirmeli Windows kurucusunu indir](https://github.com/okayrulez/spiderpot/releases/download/v1.0.14-beta/Spiderpot-1.0.14-Setup.exe) · [Sürüm notları ve SHA-256](https://github.com/okayrulez/spiderpot/releases/tag/v1.0.14-beta)
+[Windows sürümleri, kurucular ve SHA-256 değerleri](https://github.com/okayrulez/spiderpot/releases)
 
 Kurucuyu çalıştırın. Önceden kurduysanız güncel sürüm aynı Windows kullanıcısının ayarlarını devralır. İlk kurulumda tercihlerinizi seçip **Kaydet ve Devam Et** düğmesine basın.
 
 ### iPhone’da canlı ekran
 
-Hesaptan bağlantı için PC, iPhone ve hesap hizmetinin bilgisayar listesini destekleyen sürümleri gerekir. Yukarıda bağlantısı bulunan 1.0.14 sürümünde yalnızca QR eşleştirmesi vardır.
+Hesabınızla bağlanmak için Windows’ta 1.0.16 veya sonrasını ve iPhone’da internet üzerinden bağlantıyı destekleyen sürümü kullanın. İki cihazın da internete erişmesi gerekir.
 
-1. İlk denemede iPhone ve PC’yi aynı yerel ağa bağlayın. Hesap doğrulaması için internet bağlantısı gerekir.
-2. Windows’ta saatin yanındaki Spiderpot simgesine sağ tıklayıp **Dashboard aç → Telefon eşleştir** yolunu izleyin.
-3. **Google ile devam et** veya **Şifreyle giriş** üzerinden iPhone’da kullandığınız Spiderpot hesabını açın. Windows bildirimleri için önceden doğruladığınız adresi kullanmak istiyorsanız **Bu adresle devam et** seçeneğini kullanın. Bu seçenek yalnızca iPhone’daki hesapta da doğrulanmış adresle çalışır. Kayıt sırasında yazılan isteğe bağlı e-posta tek başına izin sağlamaz.
-4. **Erişimi aç** düğmesine basın. iPhone’da bilgisayarınızı seçip canlı ekrana bağlanın. Hesap üzerinden açılan oturumlar yalnızca görüntüleme içindir. Windows’taki **Durdur** düğmesi bağlantıyı keser.
+1. Windows’ta saatin yanındaki Spiderpot simgesine sağ tıklayıp **Dashboard aç → Telefon eşleştir** yolunu izleyin.
+2. **Google ile devam et** veya **Şifreyle giriş** üzerinden iPhone’da kullandığınız Spiderpot hesabını açın. Önceden doğruladığınız Windows bildirim adresini kullanmak istiyorsanız **Bu adresle devam et** seçeneğini kullanın. Bu seçenek yalnızca iPhone’daki hesapta da doğrulanmış adresle çalışır.
+3. **Erişimi aç** düğmesine basın. iPhone’da bilgisayarınızı seçip canlı ekrana bağlanın. Aynı ağda ve mobil veride QR gerekmez. PC açık ve uyanık kalmalıdır.
+4. Fare ve klavye kontrolü başlangıçta kapalıdır. İsterseniz PC’de **Bu erişim süresince aynı hesaba fare ve klavye izni ver** seçeneğini açın. Bu izin, erişimi açık bıraktığınız sürece aynı hesap yeniden bağlandığında da geçerlidir.
+5. PC’deki durum penceresinden **Kontrolü kapat** ile yalnızca kontrol iznini kaldırın veya **Durdur** ile erişimi ve tüm izinleri sonlandırın. Çıkış yaptığınızda veya uygulamayı yeniden başlattığınızda da erişim kapanır.
 
-PC, erişim açıkken adını, sertifika parmak izini, bağlantı noktasını ve yerel ağ adreslerini 30 saniyede bir hesap hizmetine bildirir. Bu kayıt 90 saniye yenilenmezse bilgisayar listeden düşer. Doğrudan TLS bağlantısında her oturum için yeni bir tek kullanımlık izin doğrulanır. Ekran görüntüleri hesap hizmetine gönderilmez. İnternetten erişim için iki cihazın da eriştiği özel bir ağ kullanabilirsiniz.
+PC, erişim açıkken adını, sertifika parmak izini, bağlantı noktasını ve varsa yerel IPv4 adreslerini 30 saniyede bir hesap hizmetine bildirir. Bu kayıt 90 saniye yenilenmezse bilgisayar listeden düşer. Her hesap bağlantısı için tek kullanımlık bir izin doğrulanır. Doğrudan bağlantı kurulamazsa hesap hizmeti şifreli verileri HTTPS üzerinden aktarır. Her iki yolda da TLS 1.3 oturumu iPhone ile PC arasında kurulur. Hesapla bağlantı kurmak modemde yönlendirme açmaz.
 
-**Eski eşleşmeler** korunur. QR ile yeni bir telefon eklemek isterseniz **Erişimi aç → QR seçenekleri → QR oluştur** yolunu izleyin ve kodu iki dakika içinde okutun. Yalnızca QR ile eşleşen telefon için fare ve klavye izni ayrıca açılabilir. Hesapla bağlantı kurmak modemde yönlendirme açmaz.
+**İsteğe bağlı QR eşleştirmesi** için **QR seçenekleri** bölümünü açın. Hesap kullanmıyorsanız **Hesapsız QR erişimini aç** düğmesine basın. **QR oluştur** ile görüntülenen kodu iki dakika içinde okutun. Eski eşleşmeler korunur. QR bağlantısına hesap izni verilmez. QR ile bağlı bir telefona ayrıca kontrol izni verirseniz bu izin bağlantı kesildiğinde sona erer.
 
-Ekran ve giriş verileri iki cihaz arasında doğrudan TLS üzerinden taşınır. Mobil veriden denemek için 1.0.14 ve sonrasında **Ev modeminde 15 dk dış erişim aç** seçeneği kullanılabilir. Genel IPv4 adresi ve süreli UPnP yönlendirmesi destekleyen modemlerde Spiderpot yönlendirmeyi açar ve bağlantı adresini yeni QR’a ekler. Windows güvenlik duvarının TCP bağlantısına izin vermesi gerekir. CGNAT veya çift NAT durumunda dışarıdan ulaşılabilen IPv6, önceden yapılandırılmış bir dış adres ya da iki cihazın da eriştiği özel ağ adresi gerekir.
+QR eşleştirmesi doğrudan bağlantı gerektirir. QR ile dışarıdan bağlanmak istiyorsanız genel IPv4 ve süreli UPnP destekleyen modemlerde **Ev modeminde 15 dk dış erişim aç** seçeneğini ayrıca onaylayabilirsiniz. Bu işlem yeni QR’a dış adresi ekler. Windows güvenlik duvarının TCP bağlantısına izin vermesi gerekir.
 
 ## Modlar ve simge
 

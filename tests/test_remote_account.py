@@ -100,12 +100,22 @@ class AccountTests(unittest.TestCase):
             presence.announce(pin, 49756)
             self.assertTrue(presence.live)
             submit.assert_called_once_with("computers/announce", {
-                "pin": pin, "name": "test-pc", "port": 49756, "hosts": expected
+                "pin": pin, "name": "test-pc", "port": 49756, "hosts": expected, "relay": True
             }, self.session)
             presence.stop()
             self.assertFalse(presence.live)
             self.assertEqual(presence.consume(pin, "T"*43), "account_unavailable")
             submit.assert_called_once()
+
+    def test_relay_announcement_without_private_ipv4(self):
+        presence = DesktopPresence(self.session, lambda: ["::1", "192.0.2.1"])
+        with patch("spiderpot_account._post", return_value={"ok": True}) as submit, \
+                patch("spiderpot_account.socket.gethostname", return_value="test-pc"):
+            presence.announce("a"*64, 49756)
+            data = submit.call_args.args[1]
+            self.assertEqual(data["hosts"], [])
+            self.assertIs(data["relay"], True)
+            self.assertTrue(presence.live)
 
     def test_heartbeat_stops_on_user_request(self):
         presence = DesktopPresence(self.session, lambda: ["10.0.0.1"])

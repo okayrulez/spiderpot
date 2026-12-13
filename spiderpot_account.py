@@ -1,4 +1,4 @@
-"""Explicit, account-scoped screen sharing. Frames never pass through this API."""
+"""Explicit, account-scoped discovery and one-time screen sharing tickets."""
 
 from dataclasses import dataclass
 from http.client import HTTPException
@@ -26,6 +26,8 @@ class AccountError(ValueError):
         self.code = code
         super().__init__({
             "invalid_credentials": "Kullanıcı adını veya e-postanı ve şifreni kontrol et.",
+            "username_required": "Bu adres birden çok hesapta kayıtlı. Kullanıcı adınla giriş yap.",
+            "account_conflict": "Google hesabı kayıtla eşleşmedi. İlk kullandığın hesapla tekrar dene.",
             "invalid_password": "Şifreni kontrol et.",
             "invalid_google_token": "Google oturumu doğrulanamadı. Tekrar giriş yap.",
             "email_verification_required": "Google adresi doğrulanamadı. Spiderpot şifrenle giriş yap.",
@@ -181,9 +183,8 @@ class DesktopPresence:
 
     def announce(self, pin, port):
         addresses = private_addresses(self.addresses())
-        if not addresses:
-            raise AccountError("network")
-        data = {"pin": pin, "name": socket.gethostname()[:40], "hosts": addresses, "port": port}
+        data = {"pin": pin, "name": socket.gethostname()[:40], "hosts": addresses, "port": port,
+                "relay": True}
         started = time.monotonic()
         if _post("computers/announce", data, self.account).get("ok") is not True:
             raise AccountError()

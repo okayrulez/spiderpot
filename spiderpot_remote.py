@@ -153,7 +153,10 @@ class DirectHost:
         self.closed = threading.Event()
         self.session = None
         self.presence = presence
+        self.relay = None
+        self.relayed = False
         self.account_viewer = False
+        self.account_control = False
         self.control = False
         self.code = ""
         self.expiry = 0
@@ -192,9 +195,35 @@ class DirectHost:
             if self.session is not None and not self.account_viewer:
                 self._close_connection(self.session)
 
-    def set_control(self, enabled):
+    def set_control(self, enabled, session=None):
         with self.lock:
-            self.control = enabled
+            if session is not None and session is not self.session:
+                return False
+            self.control = enabled is True and self.session is not None and not self.closed.is_set()
+            return self.control
+
+    def set_account_control(self, enabled):
+        """Local opt-in for this open access window, never inherited by QR sessions."""
+        with self.lock:
+            self.account_control = (enabled is True and self.presence is not None
+                                    and not self.presence.stopped.is_set() and not self.closed.is_set())
+            if self.account_viewer:
+                self.control = self.account_control
+            return self.account_control
+
+    def revoke_control(self):
+        with self.lock:
+            self.account_control = self.control = False
+
+    def start_relay(self):
+        from spiderpot_relay import PublisherRelay
+        with self.lock:
+            if self.presence is None or self.closed.is_set():
+                raise ValueError("Hesap erişimi açık değil.")
+            if self.relay is None:
+                self.relay = PublisherRelay(self)
+                self.relay.start()
+            return self.relay
 
     @property
     def connected(self):
@@ -211,11 +240,14 @@ class DirectHost:
 
     def close(self):
         self.closed.set()
+        if self.relay:
+            self.relay.stop()
         if self.presence:
             self.presence.stop()
         self.listener.close()
         with self.lock:
             self.code = ""
+            self.account_control = self.control = False
             for connection in self.connections:
                 self._close_connection(connection)
 
@@ -232,9 +264,11 @@ class DirectHost:
             else:
                 raw.close()
 
-    def _authenticate(self, connection, message):
+    def _authenticate(self, connection, message, *, relayed=False):
         kind = message.get("type")
         account = kind == "hello" and "ticket" in message
+        if relayed and not account:
+            return {"ok": False, "error": "invalid_ticket"}
         if account:
             ticket = message["ticket"]
             if (not self.presence or "token" in message or not isinstance(ticket, str)
@@ -277,27 +311,29 @@ class DirectHost:
                 return {"ok": False, "error": "busy"}
             self.session = connection
             self.account_viewer = account
-            return {"ok": True}
+            self.relayed = relayed
+            self.control = account and self.account_control
+            return {"ok": True, "control": False}
 
-    def _handle(self, raw):
+    def _handle(self, raw, *, relayed=False):
         connection = raw
         try:
-            raw.settimeout(5)
+            raw.settimeout(15 if relayed else 5)
             with self.lock:
                 if self.closed.is_set():
                     return
                 connection = self.context.wrap_socket(raw, server_side=True, do_handshake_on_connect=False)
                 self.connections.add(connection)
             connection.do_handshake()
-            hello = _request(connection, 5)
-            response = self._authenticate(connection, hello)
+            hello = _request(connection, 15 if relayed else 5)
+            response = self._authenticate(connection, hello, relayed=relayed)
             _response(connection, response)
             if not response["ok"] or hello["type"] != "hello":
                 return
             account = "ticket" in hello
             last_frame = 0.0
             while not self.closed.is_set():
-                message = _request(connection, 12)
+                message = _request(connection, 20 if relayed else 12)
                 if account and not self.presence.live:
                     _response(connection, {"ok": False, "error": "account_unavailable"})
                     return
@@ -314,14 +350,15 @@ class DirectHost:
                     if self.closed.is_set() or (account and not self.presence.live):
                         break
                     if not jpeg or len(jpeg) > MAX_FRAME:
+                        self.revoke_control()
                         _response(connection, {"ok": False, "error": "screen_unavailable"})
                         continue
                     with self.lock:
-                        control = not account and self.control
+                        control = self.control
                     _response(connection, {"ok": True, "control": control}, jpeg)
                 elif message.get("type") == "input":
                     with self.lock:
-                        allowed = (not account and self.control and not self.closed.is_set()
+                        allowed = (self.control and not self.closed.is_set() and self.session is connection
                                    and self.input_event(message))
                     _response(connection, {"ok": bool(allowed), "error": "" if allowed else "input_disabled"})
                 else:
@@ -334,5 +371,7 @@ class DirectHost:
                 if self.session is connection:
                     self.session = None
                     self.account_viewer = False
+                    self.relayed = False
+                    self.control = False
             connection.close()
             self.workers.release()

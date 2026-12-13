@@ -1,4 +1,4 @@
-"""Windows dashboard and capture/input adapters for the direct-access beta."""
+"""Local consent, session status and capture/input adapters for screen sharing."""
 
 import ctypes
 import io
@@ -63,16 +63,20 @@ class RemotePanel(tk.Toplevel):
         self.session_path = data_dir() / "direct-remote" / "account.bin"
         self.account = Account.load(self.session_path)
         self.login_job = None
+        self.displayed_session = None
         self.title("Spiderpot · Telefon eşleştir")
         self.iconbitmap(str(resource("Assets/spiderpot.ico")))
         self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", self.hide)
         body = ttk.Frame(self, padding=20)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text="iPhone’da canlı ekran", font=("Segoe UI", 16, "bold")).pack(anchor="w")
-        ttk.Label(body, text="İki cihazda aynı hesapla giriş yap. Erişimi açtığında bu PC’nin adı ve "
-                  "yerel ağ adresleri hesabında görünür. Telefon yalnızca ekranı izleyebilir.",
-                  wraplength=440).pack(anchor="w", pady=(4, 12))
+        header = tk.Frame(body, bg="#112539", padx=16, pady=12)
+        header.pack(fill="x", pady=(0, 14))
+        tk.Label(header, text="iPhone’da canlı ekran", font=("Segoe UI", 16, "bold"),
+                 bg="#112539", fg="white").pack(anchor="w")
+        tk.Label(header, text="Telefondaki hesabınla giriş yap ve erişimi aç. iPhone’da "
+                 "Bilgisayarlar listesinden bu PC’yi seç. Farklı ağlarda da bağlanabilirsin.",
+                 justify="left", bg="#112539", fg="#c9e2ed", wraplength=404).pack(anchor="w", pady=(4, 0))
         self.account_area = ttk.Frame(body)
         self.account_area.pack(fill="x")
         row = ttk.Frame(body)
@@ -81,12 +85,27 @@ class RemotePanel(tk.Toplevel):
         self.toggle.pack(side="left")
         self.legacy_button = ttk.Button(row, text="QR seçenekleri ▾", command=self.toggle_legacy)
         self.legacy_button.pack(side="right")
-        self.status = ttk.Label(body, text="Erişim kapalı", wraplength=440)
+        self.status = ttk.Label(body, text="Erişim kapalı", wraplength=440, font=("Segoe UI", 10, "bold"))
         self.status.pack(anchor="w")
         self.presence_status = ttk.Label(body, text="", wraplength=440, foreground="#345773")
         self.presence_status.pack(anchor="w")
+        ttk.Separator(body).pack(fill="x", pady=12)
+        self.account_grant = tk.BooleanVar(self, False)
+        self.account_option = ttk.Checkbutton(body, text="Bu erişim süresince aynı hesaba fare ve klavye izni ver",
+                                              variable=self.account_grant, command=self.update_account_control,
+                                              state="disabled")
+        self.account_option.pack(anchor="w")
+        self.control = tk.BooleanVar(self, False)
+        self.control_option = ttk.Checkbutton(body, text="QR ile bağlı telefona bu oturum için kontrol izni ver",
+                                              variable=self.control, command=self.update_control, state="disabled")
+        self.control_note = ttk.Label(body, text="İzin isteğe bağlıdır. Durdur’a bastığında tüm izinler sıfırlanır.",
+                                      foreground="#505865", wraplength=440)
+        self.control_note.pack(anchor="w", pady=(3, 0))
         self.legacy = legacy = ttk.Frame(body, padding=(0, 8, 0, 0))
-        ttk.Label(legacy, text="Dış bağlantı adresi (isteğe bağlı)").pack(anchor="w")
+        self.legacy_access = ttk.Button(legacy, text="Hesapsız QR erişimini aç",
+                                        command=lambda: self.toggle_host(qr_only=True))
+        self.legacy_address = ttk.Label(legacy, text="Doğrudan bağlantı adresi (isteğe bağlı)")
+        self.legacy_address.pack(anchor="w")
         self.external = ttk.Entry(legacy, width=55)
         self.external.pack(fill="x", pady=(3, 5))
         ttk.Label(legacy, text=f"Mobil veri için erişilebilir IP veya DNS adı · TCP {PORT}", foreground="#505865").pack(anchor="w")
@@ -100,10 +119,6 @@ class RemotePanel(tk.Toplevel):
                                    command=self.open_internet, state="disabled")
         if RouterMapping is not None:
             self.internet.pack(anchor="w", pady=(0, 8))
-        self.control = tk.BooleanVar(self, False)
-        self.control_option = ttk.Checkbutton(legacy, text="QR ile eşleştirilen telefona fare ve klavye kontrolü ver",
-                                              variable=self.control, command=self.update_control, state="disabled")
-        self.control_option.pack(anchor="w")
         self.qr = ttk.Label(legacy, anchor="center")
         self.qr.pack(fill="x")
         self.show_account()
@@ -119,9 +134,16 @@ class RemotePanel(tk.Toplevel):
 
     def show_account(self):
         section = self.account_area
+        self.toggle.configure(state="normal" if self.account or self.host else "disabled")
+        self.legacy_access.pack_forget()
+        if not (self.account or self.host or self.login_job):
+            self.legacy_access.pack(before=self.legacy_address, anchor="w", pady=(0, 8))
         for child in section.winfo_children():
             child.destroy()
         if self.account:
+            if not self.host:
+                ttk.Label(section, text="Erişimi açtığında PC adı ve yerel ağ adresleri bu hesapta görünür.",
+                          wraplength=440, foreground="#505865").pack(side="bottom", anchor="w", pady=(6, 0))
             ttk.Label(section, text="Hesap bağlı" if self.host else self.account.label, wraplength=310,
                       font=("Segoe UI", 10, "bold")).pack(side="left", padx=(0, 8))
             ttk.Button(section, text="Çıkış yap", command=self.sign_out).pack(side="right")
@@ -135,8 +157,10 @@ class RemotePanel(tk.Toplevel):
             return
         row = ttk.Frame(section)
         row.pack(fill="x")
-        ttk.Button(row, text="Google ile devam et", command=self.login).pack(side="left", padx=(0, 6))
-        ttk.Button(row, text="Şifreyle giriş", command=self.password_dialog).pack(side="left")
+        tk.Button(row, text="Google ile devam et", command=self.login, font=("Segoe UI", 10, "bold"),
+                  bg="#1760bc", fg="white", activebackground="#12478b", activeforeground="white",
+                  borderwidth=0, padx=16, pady=6).pack(side="left", padx=(0, 8))
+        ttk.Button(row, text="Şifreyle giriş", command=self.password_dialog).pack(side="left", fill="y")
         recipient = Account.recipient(self.app.config)
         if recipient:
             ttk.Label(section, text=f"Doğrulanmış adres · {recipient.label}", wraplength=420).pack(anchor="w", pady=(8, 0))
@@ -203,7 +227,6 @@ class RemotePanel(tk.Toplevel):
                 self.after(120, finish)
                 return
             self.login_job = None
-            self.toggle.configure(state="normal")
             if account:
                 self.account = account
                 try:
@@ -232,8 +255,8 @@ class RemotePanel(tk.Toplevel):
         self.clear_qr()
         self.withdraw()
 
-    def toggle_host(self):
-        if self.login_job:
+    def toggle_host(self, qr_only=False):
+        if self.login_job or not (self.host or self.account or qr_only):
             return
         if self.host is not None:
             self.stop()
@@ -246,7 +269,7 @@ class RemotePanel(tk.Toplevel):
             messagebox.showerror("Spiderpot", f"Uzaktan erişim açılamadı.\n{error}", parent=self)
             return
         self.toggle.configure(text="Erişimi kapat")
-        for widget in (self.pair, self.remove, self.control_option):
+        for widget in (self.pair, self.remove):
             widget.configure(state="normal")
         if self.mapping_job is None and RouterMapping is not None:
             self.internet.configure(state="normal")
@@ -256,6 +279,7 @@ class RemotePanel(tk.Toplevel):
         self.after_idle(self.allow_capture)
         if presence:
             presence.start(self.host.pin, self.host.port, self.publish_lock)
+            self.host.start_relay()
 
     def show_badge(self):
         self.badge = tk.Toplevel(self.app.root, bg="#101721")
@@ -269,22 +293,57 @@ class RemotePanel(tk.Toplevel):
         self.badge_text = tk.Label(row, bg="#101721", fg="white", font=("Segoe UI", 10, "bold"))
         self.badge_text.pack(side="left", padx=(0, 10))
         ttk.Button(row, text="Durdur", command=self.stop).pack(side="right")
+        self.revoke = ttk.Button(row, text="Kontrolü kapat", command=self.revoke_control)
         self.refresh_badge()
 
     def refresh_badge(self):
         if self.host is None:
             return
         if self.host.presence:
-            self.presence_status.configure(text=self.host.presence.status)
-        if self.host.connected:
+            relay = self.host.relay
+            extra = " " + relay.status if relay and self.host.presence.live else ""
+            self.presence_status.configure(text=self.host.presence.status + extra)
+        with self.host.lock:
+            self.displayed_session = self.host.session
+            relayed = self.host.relayed
+            control = self.host.control
+            account_grant = self.host.account_control
+            account_viewer = self.host.account_viewer
+        connected = self.displayed_session is not None
+        private = self.private()
+        qr_viewer = connected and not account_viewer
+        if control and private:
+            self.revoke_control()
+            account_grant = control = False
+        self.account_grant.set(account_grant)
+        self.control.set(control and qr_viewer)
+        account_allowed = self.host.presence is not None and not private and not qr_viewer
+        self.account_option.configure(state="normal" if account_allowed or account_grant else "disabled")
+        if qr_viewer:
+            self.control_option.pack(anchor="w", before=self.control_note)
+            self.control_option.configure(state="disabled" if private else "normal")
+        else:
+            self.control_option.pack_forget()
+        if control or account_grant:
+            self.revoke.pack(side="right", padx=(0, 6))
+        else:
+            self.revoke.pack_forget()
+        if connected:
             if self.image is not None:
                 self.clear_qr()
                 self.status.configure(text="Telefon bağlı. Paylaşımı bitirmek için Durdur’a bas.")
-            control = self.control.get() and not self.host.account_viewer
-            text = "Telefon bağlı · " + ("Kontrol açık" if control else "Ekran paylaşımı")
+            route = "İnternet aktarımı" if relayed else "Doğrudan"
+            mode = "Paylaşım duraklatıldı" if private else ("Kontrol izni açık" if control else "Ekran paylaşımı")
+            text = f"Telefon bağlı · {route} · {mode}"
+            if qr_viewer and account_grant:
+                text += " · Hesap izni açık"
         else:
             text = "Telefon bağlantısı bekleniyor"
-        self.badge_text.configure(text=text)
+            if account_grant:
+                text += " · Kontrol izni açık"
+        self.badge_text.configure(text=text, fg="#ffcc75" if control or account_grant else "white")
+        if self.badge.state() == "iconic":
+            self.badge.deiconify()
         self.badge_timer = self.after(400, self.refresh_badge)
 
     def clear_qr(self):
@@ -411,8 +470,24 @@ class RemotePanel(tk.Toplevel):
         self.status.configure(text="Telefon eşleşmesi kaldırıldı.")
 
     def update_control(self):
+        if self.host is None or self.displayed_session is None or self.host.account_viewer:
+            self.control.set(False)
+            return
+        requested = self.control.get() and not self.private()
+        self.control.set(self.host.set_control(requested, session=self.displayed_session))
+
+    def update_account_control(self):
+        if self.host is None:
+            self.account_grant.set(False)
+            return
+        requested = self.account_grant.get() and not self.private()
+        self.account_grant.set(self.host.set_account_control(requested))
+
+    def revoke_control(self):
         if self.host is not None:
-            self.host.set_control(self.control.get())
+            self.host.revoke_control()
+        self.account_grant.set(False)
+        self.control.set(False)
 
     def stop(self):
         self.capture_blocked = True
@@ -435,38 +510,49 @@ class RemotePanel(tk.Toplevel):
             self.badge.destroy()
             self.badge = None
         self.control.set(False)
+        self.account_grant.set(False)
+        self.control_option.pack_forget()
+        self.displayed_session = None
         self.toggle.configure(text="Erişimi aç")
-        for widget in (self.pair, self.remove, self.control_option, self.internet):
+        for widget in (self.pair, self.remove, self.control_option, self.account_option, self.internet):
             widget.configure(state="disabled")
         self.status.configure(text="Erişim kapalı")
         self.presence_status.configure(text="")
         self.show_account()
 
+    def private(self):
+        return self.capture_blocked or self.app.is_active or self.app.pending_mode
+
     def capture(self):
-        if self.capture_blocked or self.app.is_active or self.app.pending_mode:
+        if self.private():
             return b""
         try:
             with ImageGrab.grab(all_screens=False) as screenshot:
                 screenshot.thumbnail((1280, 800))
                 image = io.BytesIO()
                 screenshot.save(image, format="JPEG", quality=67)
-                return b"" if self.capture_blocked else image.getvalue()
+                return b"" if self.private() else image.getvalue()
         except OSError:
             return b""
 
     def input_event(self, message):
-        if self.app.is_active or self.app.pending_mode:
+        if self.private():
             return False
         from pynput import keyboard, mouse
         action = message.get("action")
-        if action in ("move", "click", "right-click"):
+        if action in ("move", "click", "right-click", "scroll"):
             x, y = message.get("x"), message.get("y")
             if type(x) not in (int, float) or type(y) not in (int, float) or not (0 <= x <= 1 and 0 <= y <= 1):
+                return False
+            dy = message.get("dy")
+            if action == "scroll" and (type(dy) is not int or not 1 <= abs(dy) <= 12):
                 return False
             metrics = ctypes.windll.user32.GetSystemMetrics
             pointer = mouse.Controller()
             pointer.position = (round(x * (metrics(0) - 1)), round(y * (metrics(1) - 1)))
-            if action != "move":
+            if action == "scroll":
+                pointer.scroll(0, dy)
+            elif action != "move":
                 pointer.click(mouse.Button.left if action == "click" else mouse.Button.right)
             return True
         if action == "text":
