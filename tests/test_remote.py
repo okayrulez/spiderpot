@@ -5,9 +5,12 @@ import socket
 import ssl
 import struct
 import tempfile
+import threading
 import time
 import unittest
+from unittest.mock import Mock, patch
 
+from spiderpot_account import Account, AccountError, DesktopPresence
 from spiderpot_remote import DirectHost, encode_pairing
 from spiderpot_support import crypt
 
@@ -101,3 +104,79 @@ class DirectHostTests(unittest.TestCase):
         self.host.expiry = time.monotonic() - 1
         with self.dial() as connection:
             self.assertFalse(exchange(connection, {"type": "pair", "code": code})[0]["ok"])
+
+    def attach_account(self):
+        self.host.presence = DesktopPresence(Account("tester", "S"*43), lambda: ["192.168.1.4"])
+        self.host.presence.live_until = time.monotonic() + 90
+        return self.host.presence
+
+    def test_account_ticket_streams_without_pairing_and_never_accepts_input(self):
+        self.attach_account()
+        self.host.set_control(True)  # Even if the existing QR peer has been granted control.
+        hello = {"type": "hello", "ticket": "T"*43}
+        with patch("spiderpot_account._post", side_effect=[{"ok": True}, AccountError("invalid_ticket")]) as post:
+            with self.dial() as connection:
+                self.assertTrue(exchange(connection, hello)[0]["ok"])
+                post.assert_called_once_with("computers/consume", {"pin": self.host.pin, "ticket": hello["ticket"]},
+                                             self.host.presence.account)
+                response, frame = exchange(connection, {"type": "frame"})
+                self.assertEqual(frame, b"synthetic-frame")
+                self.assertFalse(response["control"])
+                self.assertFalse(self.host.device_file.exists())
+                for action in ("click", "text", "enter", "move"):
+                    self.assertEqual(exchange(connection, {"type": "input", "action": action})[0]["error"],
+                                     "input_disabled")
+                self.assertFalse(self.events)
+                with self.dial() as second:
+                    self.assertEqual(exchange(second, hello)[0]["error"], "busy")
+            deadline = time.monotonic() + 2
+            while self.host.connected and time.monotonic() < deadline:
+                time.sleep(0.01)
+            with self.dial() as replay:
+                self.assertEqual(exchange(replay, hello)[0]["error"], "invalid_ticket")
+            self.assertEqual(post.call_count, 2)
+
+    def test_rejected_tickets_do_not_fall_back_to_pairing(self):
+        self.attach_account()
+        with self.dial() as connection:
+            token = exchange(connection, {"type": "pair", "code": self.host.pairing_code()})[0]["token"]
+        with patch("spiderpot_account._post", side_effect=AccountError()) as post:
+            for extra in [{"ticket": None}, {"ticket": "short"}, {"ticket": "T"*43, "token": token}]:
+                with self.dial() as connection:
+                    self.assertEqual(exchange(connection, {"type": "hello", **extra})[0]["error"], "invalid_ticket")
+            post.assert_not_called()
+            with self.dial() as connection:
+                self.assertEqual(exchange(connection, {"type": "hello", "ticket": "T"*43})[0]["error"],
+                                 "account_unavailable")
+            with self.dial() as connection:
+                self.assertTrue(exchange(connection, {"type": "hello", "token": token})[0]["ok"])
+
+    def test_temporary_capture_error_recovers_and_lease_expiry_stops_frames(self):
+        presence = self.attach_account()
+        self.host.capture = Mock(side_effect=[OSError(), b"synthetic-frame"])
+        with patch("spiderpot_account._post", return_value={"ok": True}), self.dial() as connection:
+            self.assertTrue(exchange(connection, {"type": "hello", "ticket": "T"*43})[0]["ok"])
+            self.assertEqual(exchange(connection, {"type": "frame"})[0]["error"], "screen_unavailable")
+            self.assertEqual(exchange(connection, {"type": "frame"})[1], b"synthetic-frame")
+            presence.live_until = time.monotonic() - 1
+            self.assertEqual(exchange(connection, {"type": "frame"})[0]["error"], "account_unavailable")
+            self.assertEqual(self.host.capture.call_count, 2)
+
+    def test_stop_during_verification_does_not_expose_the_screen(self):
+        self.attach_account()
+        checking, release = threading.Event(), threading.Event()
+        def paused(*args):
+            checking.set()
+            release.wait(3)
+            return {"ok": True}
+
+        self.host.capture = Mock()
+        with patch("spiderpot_account._post", side_effect=paused), self.dial() as connection:
+            data = json.dumps({"type": "hello", "ticket": "T"*43}).encode()
+            connection.sendall(struct.pack(">I", len(data)) + data)
+            self.assertTrue(checking.wait(2))
+            self.host.close()
+            release.set()
+            with self.assertRaises((EOFError, OSError)):
+                read_exact(connection, 4)
+        self.host.capture.assert_not_called()

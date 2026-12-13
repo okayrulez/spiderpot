@@ -39,7 +39,13 @@ def licenses(destination):
     destination.mkdir(parents=True,exist_ok=True)
     summaries=[]
     for name in ('Pillow','numpy','opencv-python-headless','pynput','pystray','screeninfo','six','psutil','winrt-runtime','winrt-Windows.Foundation','winrt-Windows.ApplicationModel','typing_extensions','cryptography','cffi','pycparser','qrcode','colorama','miniupnpc'):
-        dist=metadata.distribution(name)
+        try:
+            dist=metadata.distribution(name)
+        except metadata.PackageNotFoundError:
+            if name == 'miniupnpc':
+                # The optional legacy router UI is hidden in local-only builds.
+                continue
+            raise
         summaries.append(f'{name} {dist.version}\n{dist.metadata.get("Home-page", "")}\nLicense: {dist.metadata.get("License-Expression",dist.metadata.get("License","See bundled license"))}\n')
         for file in dist.files or []:
             if any(part.lower().startswith(('license','copying','notice')) for part in file.parts):
@@ -77,10 +83,14 @@ def main():
     parser.add_argument('--identity', type=Path)
     parser.add_argument('--mail-url', help='Public HTTPS URL for the optional email service')
     parser.add_argument('--skip-exe',action='store_true')
+    parser.add_argument('--setup-only',action='store_true',help='Build EXE and portable ZIP using tracked assets, without MSIX or SDK downloads')
     args=parser.parse_args()
+    if args.setup_only and args.identity:
+        parser.error('--identity requires an MSIX build')
     OUTPUT.mkdir(parents=True,exist_ok=True)
     WORK.mkdir(parents=True,exist_ok=True)
-    subprocess.run([sys.executable,str(ROOT/'tools/build_assets.py')],cwd=ROOT,check=True)
+    if not args.setup_only:
+        subprocess.run([sys.executable,str(ROOT/'tools/build_assets.py')],cwd=ROOT,check=True)
     if not args.skip_exe:
         cmd=[sys.executable,'-m','PyInstaller','--noconfirm','--clean','--onedir','--noconsole','--name','Spiderpot',
              '--distpath',str(WORK/'dist'),'--workpath',str(WORK/'pyinstaller'),'--specpath',str(WORK),
@@ -111,14 +121,16 @@ def main():
             if file.is_file(): archive.write(file,'Spiderpot/'+str(file.relative_to(app)))
     identity=json.loads(args.identity.read_text(encoding='utf-8-sig')) if args.identity else {
         'name':'OkayDedeoglu.Spiderpot.Dev','publisher':'CN=Spiderpot Development','publisher_display_name':'Okay Dedeoğlu'}
-    stage=WORK/('stage-store' if args.identity else 'stage-development')
-    shutil.copytree(app,stage/'app',dirs_exist_ok=True)
-    shutil.copytree(ROOT/'store/images',stage/'images',dirs_exist_ok=True)
-    (stage/'AppxManifest.xml').write_text(manifest(identity),encoding='utf-8')
-    package=OUTPUT/(f'Spiderpot-{VERSION}-x64-Store.msix' if args.identity else f'Spiderpot-{VERSION}-x64-Development.msix')
-    tool=sdk_tools()
-    with (WORK/'makeappx.log').open('w',encoding='utf-8') as log:
-        subprocess.run([str(tool),'pack','/d',str(stage),'/p',str(package),'/o'],stdout=log,stderr=subprocess.STDOUT,check=True)
+    package=None
+    if not args.setup_only:
+        stage=WORK/('stage-store' if args.identity else 'stage-development')
+        shutil.copytree(app,stage/'app',dirs_exist_ok=True)
+        shutil.copytree(ROOT/'store/images',stage/'images',dirs_exist_ok=True)
+        (stage/'AppxManifest.xml').write_text(manifest(identity),encoding='utf-8')
+        package=OUTPUT/(f'Spiderpot-{VERSION}-x64-Store.msix' if args.identity else f'Spiderpot-{VERSION}-x64-Development.msix')
+        tool=sdk_tools()
+        with (WORK/'makeappx.log').open('w',encoding='utf-8') as log:
+            subprocess.run([str(tool),'pack','/d',str(stage),'/p',str(package),'/o'],stdout=log,stderr=subprocess.STDOUT,check=True)
     # The installer carries the identical offline app ZIP and upgrades all known names.
     installer_work=WORK/'installer'
     installer_work.mkdir(exist_ok=True)
@@ -132,7 +144,7 @@ def main():
     with (WORK/'installer-build.log').open('w',encoding='utf-8') as log:
         subprocess.run(setup_cmd,cwd=ROOT,stdout=log,stderr=subprocess.STDOUT,check=True)
     summary={'version':VERSION,'identity':identity,'store_identity_confirmed':bool(args.identity),
-             'portable':str(portable),'installer':str(OUTPUT/(setup_name+'.exe')),'msix':str(package),'signed':False,
+             'portable':str(portable),'installer':str(OUTPUT/(setup_name+'.exe')),'msix':str(package) if package else None,'signed':False,
              'note':'Development identity must never be submitted as the reserved Store product.'}
     (OUTPUT/'Spiderpot-build.json').write_text(json.dumps(summary,ensure_ascii=False,indent=2),encoding='utf-8')
     print(json.dumps(summary,ensure_ascii=False))

@@ -18,6 +18,13 @@ Etkinlik fotoğrafları Windows Data Protection API ile Windows hesabınıza ba�
 
 Varsayılan saklama 7 gündür, 1–30 gün arasında seçilebilir. Süresi dolan şifreli fotoğraflar uygulama açılışında ve çalışırken her dakika temizlenir. Uygulama kapalıyken otomatik silme çalışmaz. Fotoğraflar bölümünden tek tek veya topluca silebilirsiniz. Dışa aktardığınız JPEG şifrelenmez ve otomatik temizliğe dahil değildir. Daha önce alınmış kopyalar ve Windows yedekleri ayrıca yönetilir.
 
+Hesaptan canlı ekran
+Bu PC’de paylaşım yalnızca Erişimi aç düğmesine bastığınızda başlar. Google ile girişte tarayıcınız Google’ın giriş sayfasını açar. Google’dan dönen kimlik bilgisini Spiderpot hesap hizmeti doğrular. Spiderpot şifrenizle de giriş yapabilirsiniz. Doğrulanan oturumun belirteci ve hesap etiketi bu cihazda Windows hesabınıza bağlı şifrelenir. Doğrulanmış bildirim adresini kullanmayı seçerseniz mevcut alıcı belirteci yalnızca bilgisayarı bağlı hesaba tanıtmak ve bağlantı iznini doğrulamak için kullanılır.
+
+Erişim açıkken PC adı, yerel IP adresleri, bağlantı noktası ve sertifika parmak izi 30 saniyede bir hesap hizmetine iletilir. Bunlar aynı hesapta oturum açan cihazların PC’yi bulabilmesi içindir. Bu kayıt 90 saniye yenilenmezse PC listeden kalkar. Bağlantı izni tek kullanımlıktır. Ekran görüntüleri hesap hizmetine gitmeden, doğrudan şifreli bağlantı üzerinden telefona aktarılır. Telefon ekranınızdaki özel bilgileri de görebileceği için paylaşım sırasında hassas içerikleri kapatın. Durdur düğmesi erişimi hemen keser. Çıkış yap düğmesi yerel Spiderpot oturumunu siler. Bildirim adresi ayrıca Ayarlar bölümünden kaldırılabilir.
+
+Hesapla açılan bağlantı yalnızca görüntüleme içindir. Ayrı QR ile eşleştirmede fare ve klavye kontrolü varsayılan olarak kapalıdır. Bu izni açarsanız QR ile eşleşen telefon komut gönderebilir. QR eşleşmesini kaldır düğmesi bu eşleşmeyi geçersiz kılar.
+
 Paylaşım
 Fotoğraflar cihazda kalır. E-posta bildirimleri isteğe bağlıdır. Kod istediğinizde girdiğiniz adres, doğrulama iletisini göndermek için Spiderpot sunucusuna ve e-posta sağlayıcısına iletilir. Adresi doğrulayıp ayarları kaydederseniz, etkin modda ilk fare veya klavye hareketinde sunucuya bildirim isteği iletilir. E-posta, etkinlik hakkında kısa bir metin içerir. Adres ve alıcı belirteci cihazda Windows hesabınıza bağlı olarak şifrelenir. Sunucu adresi ve en son gönderim zamanını bildirimleri iletmek ve tekrarları sınırlandırmak için tutar. Alıcı yetkisi 90 günlük hareketsizlikte sona erer. Ayarlar'da bildirimleri kapatıp kaydedebilirsiniz. Sunucudaki adres kaydınızla ilgili istekler için destek bağlantısını kullanabilirsiniz.
 

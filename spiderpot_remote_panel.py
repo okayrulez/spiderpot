@@ -14,9 +14,16 @@ from PIL import ImageGrab, ImageTk
 import psutil
 import qrcode
 
+from spiderpot_account import Account, DesktopPresence
 from spiderpot_remote import DirectHost, PORT, checked_host, encode_pairing
-from spiderpot_router import RouterMapping
 from spiderpot_support import crypt, data_dir, resource
+
+try:
+    from spiderpot_router import RouterMapping
+except ModuleNotFoundError as error:
+    if error.name != "miniupnpc":
+        raise
+    RouterMapping = None
 
 
 def available_hosts(supports_ipv6):
@@ -48,62 +55,207 @@ class RemotePanel(tk.Toplevel):
         self.qr_expiry = None
         self.badge_timer = None
         self.image = None
+        self.capture_blocked = True
         self.mapping = None
         self.mapping_job = None
         self.mapping_timer = None
+        self.publish_lock = threading.Lock()
+        self.session_path = data_dir() / "direct-remote" / "account.bin"
+        self.account = Account.load(self.session_path)
+        self.login_job = None
         self.title("Spiderpot · Telefon eşleştir")
         self.iconbitmap(str(resource("Assets/spiderpot.ico")))
         self.resizable(False, False)
         self.protocol("WM_DELETE_WINDOW", self.hide)
         body = ttk.Frame(self, padding=20)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text="iPhone ile doğrudan bağlantı", font=("Segoe UI", 16, "bold")).pack(anchor="w")
-        ttk.Label(body, text="Önce erişimi aç, ardından QR kodunu Spiderpot iPhone uygulamasında okut.",
-                  wraplength=420).pack(anchor="w", pady=(4, 14))
-        ttk.Label(body, text="Dış bağlantı adresi (isteğe bağlı)").pack(anchor="w")
-        self.external = ttk.Entry(body, width=55)
-        self.external.pack(fill="x", pady=(3, 5))
-        ttk.Label(body, text=f"Mobil veri için erişilebilir IP veya DNS adı · TCP {PORT}", foreground="#505865").pack(anchor="w")
+        ttk.Label(body, text="iPhone’da canlı ekran", font=("Segoe UI", 16, "bold")).pack(anchor="w")
+        ttk.Label(body, text="İki cihazda aynı hesapla giriş yap. Erişimi açtığında bu PC’nin adı ve "
+                  "yerel ağ adresleri hesabında görünür. Telefon yalnızca ekranı izleyebilir.",
+                  wraplength=440).pack(anchor="w", pady=(4, 12))
+        self.account_area = ttk.Frame(body)
+        self.account_area.pack(fill="x")
         row = ttk.Frame(body)
         row.pack(fill="x", pady=12)
         self.toggle = ttk.Button(row, text="Erişimi aç", command=self.toggle_host)
         self.toggle.pack(side="left")
+        self.legacy_button = ttk.Button(row, text="QR seçenekleri ▾", command=self.toggle_legacy)
+        self.legacy_button.pack(side="right")
+        self.status = ttk.Label(body, text="Erişim kapalı", wraplength=440)
+        self.status.pack(anchor="w")
+        self.presence_status = ttk.Label(body, text="", wraplength=440, foreground="#345773")
+        self.presence_status.pack(anchor="w")
+        self.legacy = legacy = ttk.Frame(body, padding=(0, 8, 0, 0))
+        ttk.Label(legacy, text="Dış bağlantı adresi (isteğe bağlı)").pack(anchor="w")
+        self.external = ttk.Entry(legacy, width=55)
+        self.external.pack(fill="x", pady=(3, 5))
+        ttk.Label(legacy, text=f"Mobil veri için erişilebilir IP veya DNS adı · TCP {PORT}", foreground="#505865").pack(anchor="w")
+        row = ttk.Frame(legacy)
+        row.pack(fill="x", pady=8)
         self.pair = ttk.Button(row, text="QR oluştur", command=self.make_qr, state="disabled")
-        self.pair.pack(side="left", padx=6)
-        self.remove = ttk.Button(row, text="Telefonu kaldır", command=self.forget, state="disabled")
-        self.remove.pack(side="left")
-        self.internet = ttk.Button(body, text="Ev modeminde 15 dk dış erişim aç",
+        self.pair.pack(side="left")
+        self.remove = ttk.Button(row, text="QR eşleşmesini kaldır", command=self.forget, state="disabled")
+        self.remove.pack(side="left", padx=6)
+        self.internet = ttk.Button(legacy, text="Ev modeminde 15 dk dış erişim aç",
                                    command=self.open_internet, state="disabled")
-        self.internet.pack(anchor="w", pady=(0, 8))
+        if RouterMapping is not None:
+            self.internet.pack(anchor="w", pady=(0, 8))
         self.control = tk.BooleanVar(self, False)
-        self.control_option = ttk.Checkbutton(body, text="Eşleştirilen telefona fare ve klavye kontrolü ver",
+        self.control_option = ttk.Checkbutton(legacy, text="QR ile eşleştirilen telefona fare ve klavye kontrolü ver",
                                               variable=self.control, command=self.update_control, state="disabled")
         self.control_option.pack(anchor="w")
-        self.qr = ttk.Label(body, anchor="center")
+        self.qr = ttk.Label(legacy, anchor="center")
         self.qr.pack(fill="x")
-        self.status = ttk.Label(body, text="Erişim kapalı", wraplength=420)
-        self.status.pack(anchor="w", pady=(12, 0))
+        self.show_account()
+
+    def toggle_legacy(self):
+        if self.legacy.winfo_manager():
+            self.clear_qr()
+            self.legacy.pack_forget()
+            self.legacy_button.configure(text="QR seçenekleri ▾")
+        else:
+            self.legacy.pack(fill="x")
+            self.legacy_button.configure(text="QR seçenekleri ▴")
+
+    def show_account(self):
+        section = self.account_area
+        for child in section.winfo_children():
+            child.destroy()
+        if self.account:
+            ttk.Label(section, text="Hesap bağlı" if self.host else self.account.label, wraplength=310,
+                      font=("Segoe UI", 10, "bold")).pack(side="left", padx=(0, 8))
+            ttk.Button(section, text="Çıkış yap", command=self.sign_out).pack(side="right")
+            return
+        if self.host:
+            ttk.Label(section, text="QR erişimi açık. Hesaba geçmek için önce erişimi kapat.",
+                      wraplength=420).pack(anchor="w")
+            return
+        if self.login_job:
+            ttk.Label(section, text="Oturum açılıyor…", foreground="#345773").pack(anchor="w")
+            return
+        row = ttk.Frame(section)
+        row.pack(fill="x")
+        ttk.Button(row, text="Google ile devam et", command=self.login).pack(side="left", padx=(0, 6))
+        ttk.Button(row, text="Şifreyle giriş", command=self.password_dialog).pack(side="left")
+        recipient = Account.recipient(self.app.config)
+        if recipient:
+            ttk.Label(section, text=f"Doğrulanmış adres · {recipient.label}", wraplength=420).pack(anchor="w", pady=(8, 0))
+            ttk.Button(section, text="Bu adresle devam et",
+                       command=lambda: self.use_recipient(recipient)).pack(anchor="w", pady=(4, 0))
+
+    def use_recipient(self, account):
+        if self.host or self.login_job:
+            return
+        self.account = account
+        self.show_account()
+        self.status.configure(text="Hesap seçildi. Erişimi açtığında adres sunucuda doğrulanır.")
+
+    def password_dialog(self):
+        if self.host or self.login_job:
+            return
+        dialog = tk.Toplevel(self)
+        dialog.title("Spiderpot · Giriş yap")
+        dialog.transient(self)
+        dialog.resizable(False, False)
+        body = ttk.Frame(dialog, padding=16)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text="Kullanıcı adı veya e-posta").pack(anchor="w")
+        name = ttk.Entry(body, width=38)
+        name.pack(fill="x", pady=(3, 8))
+        ttk.Label(body, text="Spiderpot şifresi").pack(anchor="w")
+        password = ttk.Entry(body, show="•")
+        password.pack(fill="x", pady=(3, 10))
+
+        def submit(event=None):
+            identifier, secret = name.get().strip(), password.get()
+            if not identifier or not secret:
+                messagebox.showwarning("Spiderpot", "İki alanı da doldur.", parent=dialog)
+                return
+            dialog.destroy()
+            self.login(identifier, secret)
+
+        ttk.Button(body, text="Giriş yap", command=submit).pack(fill="x")
+        dialog.bind("<Return>", submit)
+        dialog.grab_set()
+        name.focus_set()
+
+    def login(self, identifier=None, password=None):
+        if self.host or self.login_job or self.account:
+            return
+        queue = SimpleQueue()
+        self.login_job = queue
+        self.toggle.configure(state="disabled")
+        self.status.configure(text="Tarayıcıda Google girişini tamamla." if identifier is None else "Giriş yapılıyor…")
+        self.show_account()
+
+        def work():
+            try:
+                queue.put((Account.login(identifier, password), ""))
+            except ValueError as error:
+                queue.put((None, str(error)))
+            except Exception:
+                queue.put((None, "Giriş tamamlanamadı. Tekrar dene."))
+
+        def finish():
+            try:
+                account, message = queue.get_nowait()
+            except Empty:
+                self.after(120, finish)
+                return
+            self.login_job = None
+            self.toggle.configure(state="normal")
+            if account:
+                self.account = account
+                try:
+                    account.save(self.session_path)
+                    message = "Giriş yapıldı. Bağlanmak için erişimi aç."
+                except OSError:
+                    message = "Giriş yapıldı. Oturum bu PC’ye kaydedilemedi."
+            self.show_account()
+            self.status.configure(text=message)
+
+        threading.Thread(target=work, daemon=True).start()
+        self.after(120, finish)
+
+    def sign_out(self):
+        self.stop()
+        account, self.account = self.account, None
+        self.show_account()
+        if account and account.scheme == "Bearer":
+            try:
+                self.session_path.unlink(missing_ok=True)
+            except OSError:
+                self.status.configure(text="Oturum dosyası silinemedi. Bu PC’nin dosya izinlerini kontrol et.")
+            threading.Thread(target=account.revoke, daemon=True).start()
 
     def hide(self):
         self.clear_qr()
         self.withdraw()
 
     def toggle_host(self):
+        if self.login_job:
+            return
         if self.host is not None:
             self.stop()
             return
+        presence = DesktopPresence(self.account, lambda: available_hosts(False)[1]) if self.account else None
         try:
-            self.host = DirectHost(data_dir() / "direct-remote", crypt, self.capture, self.input_event)
+            self.host = DirectHost(data_dir() / "direct-remote", crypt, self.capture, self.input_event,
+                                   presence=presence)
         except (OSError, ValueError) as error:
             messagebox.showerror("Spiderpot", f"Uzaktan erişim açılamadı.\n{error}", parent=self)
             return
         self.toggle.configure(text="Erişimi kapat")
         for widget in (self.pair, self.remove, self.control_option):
             widget.configure(state="normal")
-        if self.mapping_job is None:
+        if self.mapping_job is None and RouterMapping is not None:
             self.internet.configure(state="normal")
         self.status.configure(text=f"Erişim açık · TCP {PORT}")
+        self.show_account()
         self.show_badge()
+        self.after_idle(self.allow_capture)
+        if presence:
+            presence.start(self.host.pin, self.host.port, self.publish_lock)
 
     def show_badge(self):
         self.badge = tk.Toplevel(self.app.root, bg="#101721")
@@ -122,8 +274,14 @@ class RemotePanel(tk.Toplevel):
     def refresh_badge(self):
         if self.host is None:
             return
+        if self.host.presence:
+            self.presence_status.configure(text=self.host.presence.status)
         if self.host.connected:
-            text = "Telefon bağlı · " + ("Kontrol açık" if self.control.get() else "Ekran paylaşımı")
+            if self.image is not None:
+                self.clear_qr()
+                self.status.configure(text="Telefon bağlı. Paylaşımı bitirmek için Durdur’a bas.")
+            control = self.control.get() and not self.host.account_viewer
+            text = "Telefon bağlı · " + ("Kontrol açık" if control else "Ekran paylaşımı")
         else:
             text = "Telefon bağlantısı bekleniyor"
         self.badge_text.configure(text=text)
@@ -137,9 +295,17 @@ class RemotePanel(tk.Toplevel):
             self.host.cancel_pairing()
         self.qr.configure(image="")
         self.image = None
+        self.after_idle(self.allow_capture)
+
+    def allow_capture(self):
+        # Let Tk remove sign-in information and the short-lived QR before capture resumes.
+        self.capture_blocked = self.host is None or self.image is not None or bool(self.login_job)
 
     def make_qr(self):
         if self.host is None:
+            return
+        if self.host.connected:
+            self.status.configure(text="Önce mevcut bağlantıyı sonlandır.")
             return
         try:
             outside = checked_host(self.external.get())
@@ -157,6 +323,7 @@ class RemotePanel(tk.Toplevel):
         payload = encode_pairing(addresses, self.host.port, socket.gethostname(), self.host.pin,
                                  self.host.pairing_code(), local_only=local_only)
         bitmap = qrcode.make(payload, box_size=4, border=4).convert("RGB")
+        self.capture_blocked = True
         self.image = ImageTk.PhotoImage(bitmap, master=self)
         self.qr.configure(image=self.image)
         network = "Bu QR yerel ağ için. Mobil veri için dış erişim aç." if local_only else (
@@ -248,6 +415,7 @@ class RemotePanel(tk.Toplevel):
             self.host.set_control(self.control.get())
 
     def stop(self):
+        self.capture_blocked = True
         self.clear_qr()
         if self.mapping_job is not None:
             self.mapping_job.set()
@@ -271,16 +439,18 @@ class RemotePanel(tk.Toplevel):
         for widget in (self.pair, self.remove, self.control_option, self.internet):
             widget.configure(state="disabled")
         self.status.configure(text="Erişim kapalı")
+        self.presence_status.configure(text="")
+        self.show_account()
 
     def capture(self):
-        if self.app.is_active or self.app.pending_mode:
+        if self.capture_blocked or self.app.is_active or self.app.pending_mode:
             return b""
         try:
             with ImageGrab.grab(all_screens=False) as screenshot:
                 screenshot.thumbnail((1280, 800))
                 image = io.BytesIO()
                 screenshot.save(image, format="JPEG", quality=67)
-                return image.getvalue()
+                return b"" if self.capture_blocked else image.getvalue()
         except OSError:
             return b""
 

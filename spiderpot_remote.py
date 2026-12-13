@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import ipaddress
 import json
+import re
 import secrets
 import socket
 import ssl
@@ -137,7 +138,8 @@ def _response(connection, value, frame=b""):
 
 
 class DirectHost:
-    def __init__(self, folder, protect, capture, input_event, *, port=PORT, bind=None):
+    def __init__(self, folder, protect, capture, input_event, *, port=PORT, bind=None,
+                 presence=None):
         context, pin = host_identity(folder, protect)
         self.pin = pin
         self.context = context
@@ -150,6 +152,8 @@ class DirectHost:
         self.connections = set()
         self.closed = threading.Event()
         self.session = None
+        self.presence = presence
+        self.account_viewer = False
         self.control = False
         self.code = ""
         self.expiry = 0
@@ -185,7 +189,7 @@ class DirectHost:
             self.device_file.unlink(missing_ok=True)
             self.device_hash = ""
             self.code = ""
-            if self.session is not None:
+            if self.session is not None and not self.account_viewer:
                 self._close_connection(self.session)
 
     def set_control(self, enabled):
@@ -207,6 +211,8 @@ class DirectHost:
 
     def close(self):
         self.closed.set()
+        if self.presence:
+            self.presence.stop()
         self.listener.close()
         with self.lock:
             self.code = ""
@@ -228,6 +234,20 @@ class DirectHost:
 
     def _authenticate(self, connection, message):
         kind = message.get("type")
+        account = kind == "hello" and "ticket" in message
+        if account:
+            ticket = message["ticket"]
+            if (not self.presence or "token" in message or not isinstance(ticket, str)
+                    or not re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket)):
+                return {"ok": False, "error": "invalid_ticket"}
+            if self.connected:
+                return {"ok": False, "error": "busy"}
+            # Never hold the session lock during a request to the account service.
+            # Stopping access must close the socket even if that service is offline.
+            result = self.presence.consume(self.pin, ticket)
+            if result is not True:
+                reason = "invalid_ticket" if result == "invalid_ticket" else "account_unavailable"
+                return {"ok": False, "error": reason}
         with self.lock:
             if self.closed.is_set():
                 return {"ok": False, "error": "closed"}
@@ -245,13 +265,18 @@ class DirectHost:
                 self.device_hash = digest
                 self.code = ""
                 return {"ok": True, "token": token}
-            token = message.get("token")
-            digest = hashlib.sha256(token.encode()).hexdigest() if isinstance(token, str) else ""
-            if kind != "hello" or not digest or not hmac.compare_digest(digest, self.device_hash):
-                return {"ok": False, "error": "unauthorized"}
+            if account:
+                if not self.presence.live:
+                    return {"ok": False, "error": "account_unavailable"}
+            else:
+                token = message.get("token")
+                digest = hashlib.sha256(token.encode()).hexdigest() if isinstance(token, str) else ""
+                if kind != "hello" or not digest or not hmac.compare_digest(digest, self.device_hash):
+                    return {"ok": False, "error": "unauthorized"}
             if self.session is not None:
                 return {"ok": False, "error": "busy"}
             self.session = connection
+            self.account_viewer = account
             return {"ok": True}
 
     def _handle(self, raw):
@@ -269,24 +294,35 @@ class DirectHost:
             _response(connection, response)
             if not response["ok"] or hello["type"] != "hello":
                 return
+            account = "ticket" in hello
             last_frame = 0.0
             while not self.closed.is_set():
                 message = _request(connection, 12)
+                if account and not self.presence.live:
+                    _response(connection, {"ok": False, "error": "account_unavailable"})
+                    return
                 if message.get("type") == "frame":
                     delay = 0.15 - (time.monotonic() - last_frame)
                     if delay > 0 and self.closed.wait(delay):
                         break
-                    jpeg = self.capture()
+                    try:
+                        jpeg = self.capture()
+                    except Exception:
+                        # Display or lock-screen transitions can interrupt a single capture.
+                        jpeg = None
                     last_frame = time.monotonic()
+                    if self.closed.is_set() or (account and not self.presence.live):
+                        break
                     if not jpeg or len(jpeg) > MAX_FRAME:
                         _response(connection, {"ok": False, "error": "screen_unavailable"})
                         continue
                     with self.lock:
-                        control = self.control
+                        control = not account and self.control
                     _response(connection, {"ok": True, "control": control}, jpeg)
                 elif message.get("type") == "input":
                     with self.lock:
-                        allowed = self.control and not self.closed.is_set() and self.input_event(message)
+                        allowed = (not account and self.control and not self.closed.is_set()
+                                   and self.input_event(message))
                     _response(connection, {"ok": bool(allowed), "error": "" if allowed else "input_disabled"})
                 else:
                     break
@@ -297,5 +333,6 @@ class DirectHost:
                 self.connections.discard(connection)
                 if self.session is connection:
                     self.session = None
+                    self.account_viewer = False
             connection.close()
             self.workers.release()

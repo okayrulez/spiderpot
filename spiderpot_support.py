@@ -14,7 +14,7 @@ import uuid
 
 from PIL import Image, ImageDraw
 
-VERSION = "1.0.13"
+VERSION = "1.0.15"
 CAMERA_NOTICE = (
     "Kamera seçeneği açıkken, başlattığınız tuzakta fare veya klavye etkinliği olduğunda fotoğraf çekilir. "
     "Üç modda da çekilen fotoğraf etkin ekranlarda 3 saniye gösterilir. Mikrofon ve video kaydı yoktur.\n\n"
