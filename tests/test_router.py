@@ -21,8 +21,13 @@ class RouterTests(unittest.TestCase):
         return True
 
     def open_mapping(self):
-        with patch("spiderpot_router.miniupnpc.UPnP", return_value=self.router):
+        with patch("spiderpot_router.miniupnpc") as upnp:
+            upnp.UPnP.return_value = self.router
             return RouterMapping.open(49756, [self.router.lanaddr], self.cancelled)
+
+    def test_optional_router_extension_absent(self):
+        with patch("spiderpot_router.miniupnpc", None), self.assertRaises(ValueError):
+            RouterMapping.open(49756, [self.router.lanaddr], self.cancelled)
 
     def test_short_lived_mapping_is_removed_only_if_owned(self):
         self.returned_lease = LEASE_SECONDS

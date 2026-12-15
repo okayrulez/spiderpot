@@ -4,7 +4,11 @@ import ipaddress
 import secrets
 import time
 
-import miniupnpc
+try:
+    import miniupnpc
+except (ImportError, OSError):
+    # Local-only bundles omit this optional native dependency.
+    miniupnpc = None
 
 
 LEASE_SECONDS = 900
@@ -20,6 +24,8 @@ class RouterMapping:
 
     @classmethod
     def open(cls, port, local_addresses, cancelled):
+        if miniupnpc is None:
+            raise ValueError("Bu sürümde isteğe bağlı modem desteği yok.")
         router = miniupnpc.UPnP()
         router.discoverdelay = 1500
         if not router.discover():

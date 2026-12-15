@@ -227,3 +227,61 @@ class DirectHostTests(unittest.TestCase):
             with self.assertRaises((EOFError, OSError)):
                 read_exact(connection, 4)
         self.host.capture.assert_not_called()
+
+    def test_unified_dashboard_mouse_keyboard_controls_and_auto_share_persistence(self):
+        from spiderpot_dashboard import Dashboard
+        from spiderpot_remote_panel import RemotePanel
+        import os
+
+        self.assertIs(Dashboard, RemotePanel)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, SPIDERPOT_TEST_DATA=tmp):
+            panel = RemotePanel.__new__(RemotePanel)
+            panel.app = Mock(is_active=False, pending_mode=None, active_mode=None, root=None)
+            panel.capture_blocked = False
+            panel.host = Mock(account_viewer=True)
+            panel._mouse_held = False
+            panel.auto_share_path = Path(tmp) / "direct-remote" / "auto-share.bin"
+            panel.account = Account("okaydedeogl@gmail.com", "S" * 43)
+
+            class Var:
+                def __init__(self, v): self.v = v
+                def get(self): return self.v
+                def set(self, v): self.v = bool(v)
+
+            panel.allow_mouse = Var(True)
+            panel.allow_keyboard = Var(True)
+            panel.save_auto_share(True)
+            loaded = RemotePanel.load_auto_share()
+            self.assertEqual(loaded, {"enabled": True, "control": True, "mouse": True, "keyboard": True})
+
+            with patch("pynput.mouse.Controller") as mouse_cls, \
+                    patch("pynput.keyboard.Controller") as kbd_cls, \
+                    patch("ctypes.windll.user32.GetSystemMetrics", side_effect=[1920, 1080, 1920, 1080, 1920, 1080, 1920, 1080]):
+                pointer = mouse_cls.return_value
+                kbd = kbd_cls.return_value
+                self.assertTrue(panel.input_event({"action": "double-click", "x": 0.5, "y": 0.5}))
+                self.assertEqual(pointer.click.call_args.args[1], 2)
+                self.assertTrue(panel.input_event({"action": "mouse-down", "x": 0.2, "y": 0.3}))
+                self.assertTrue(panel._mouse_held)
+                self.assertTrue(panel.input_event({"action": "mouse-up", "x": 0.4, "y": 0.6}))
+                self.assertFalse(panel._mouse_held)
+                self.assertTrue(panel.input_event({"action": "scroll", "x": 0.5, "y": 0.5, "dx": 2, "dy": -3}))
+                pointer.scroll.assert_called_with(2, -3)
+
+                self.assertTrue(panel.input_event({"action": "text", "text": "Merhaba ğüşıöç"}))
+                kbd.type.assert_called_once_with("Merhaba ğüşıöç")
+                self.assertTrue(panel.input_event({"action": "hotkey", "modifiers": ["ctrl"], "key": "c"}))
+                kbd.press.assert_called()
+                kbd.release.assert_called()
+                self.assertTrue(panel.input_event({"action": "hotkey", "modifiers": ["ctrl"], "key": "2"}))
+                panel.app.set_remote_mode.assert_called_with("black")
+
+                # Disabling mouse blocks mouse while keeping keyboard active
+                panel.allow_mouse.set(False)
+                self.assertFalse(panel.input_event({"action": "click", "x": 0.5, "y": 0.5}))
+                self.assertTrue(panel.input_event({"action": "key", "key": "escape"}))
+
+                # Disabling keyboard blocks keyboard & remote modes
+                panel.allow_keyboard.set(False)
+                self.assertFalse(panel.input_event({"action": "key", "key": "escape"}))
+                self.assertFalse(panel.input_event({"action": "mode", "mode": "off"}))

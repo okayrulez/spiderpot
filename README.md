@@ -2,7 +2,7 @@
 
 Windows için üç masaüstü tuzağı, özelleştirilebilir kısayollar ve isteğe bağlı yerel kamera fotoğrafları.
 
-## Windows x64 · 1.0.16 beta
+## Windows x64 · 1.0.18 beta
 
 [Windows sürümleri, kurucular ve SHA-256 değerleri](https://github.com/okayrulez/spiderpot/releases)
 
@@ -12,10 +12,10 @@ Kurucuyu çalıştırın. Önceden kurduysanız güncel sürüm aynı Windows ku
 
 Hesabınızla bağlanmak için Windows’ta 1.0.16 veya sonrasını ve iPhone’da internet üzerinden bağlantıyı destekleyen sürümü kullanın. İki cihazın da internete erişmesi gerekir.
 
-1. Windows’ta saatin yanındaki Spiderpot simgesine sağ tıklayıp **Dashboard aç → Telefon eşleştir** yolunu izleyin.
+1. Windows’ta saatin yanındaki Spiderpot simgesine sağ tıklayıp **Dashboard aç → Telefon eşleştir** yolunu izleyin. 1.0.17’de `Spiderpot.exe --phone` da bu paneli açar. Bu komut paylaşımı başlatmaz.
 2. **Google ile devam et** veya **Şifreyle giriş** üzerinden iPhone’da kullandığınız Spiderpot hesabını açın. Önceden doğruladığınız Windows bildirim adresini kullanmak istiyorsanız **Bu adresle devam et** seçeneğini kullanın. Bu seçenek yalnızca iPhone’daki hesapta da doğrulanmış adresle çalışır.
-3. **Erişimi aç** düğmesine basın. iPhone’da bilgisayarınızı seçip canlı ekrana bağlanın. Aynı ağda ve mobil veride QR gerekmez. PC açık ve uyanık kalmalıdır.
-4. Fare ve klavye kontrolü başlangıçta kapalıdır. İsterseniz PC’de **Bu erişim süresince aynı hesaba fare ve klavye izni ver** seçeneğini açın. Bu izin, erişimi açık bıraktığınız sürece aynı hesap yeniden bağlandığında da geçerlidir.
+3. **Erişimi aç** düğmesine basın. Mobil veride **Mobil bağlantı hazır** yazısını bekleyin. iPhone’da **Bilgisayarlarım** listesini yenileyip bilgisayarınızı seçin. PC açık ve uyanık kalmalıdır. Yerel bağlantı noktası meşgulse hesapla internet aktarımı kullanılabilir. İlk görüntü beklenirken ve gönderilirken durum penceresi değişir.
+4. Fare ve klavye kontrolü başlangıçta kapalıdır. İsterseniz PC’de **Bu erişim süresince aynı hesaba fare ve klavye izni ver** seçeneğini açın. Bu izin, erişimi açık bıraktığınız sürece aynı hesap yeniden bağlandığında da geçerlidir. İzin açıkken iPhone’dan **Ctrl+1 (Duvar kâğıdı)**, **Ctrl+2 (Siyah ekran)** ve **Ctrl+3 (Canlı masaüstü)** ekran modlarını doğrudan açabilir veya **F12 (Çık)** ile moddan çıkabilirsiniz.
 5. PC’deki durum penceresinden **Kontrolü kapat** ile yalnızca kontrol iznini kaldırın veya **Durdur** ile erişimi ve tüm izinleri sonlandırın. Çıkış yaptığınızda veya uygulamayı yeniden başlattığınızda da erişim kapanır.
 
 PC, erişim açıkken adını, sertifika parmak izini, bağlantı noktasını ve varsa yerel IPv4 adreslerini 30 saniyede bir hesap hizmetine bildirir. Bu kayıt 90 saniye yenilenmezse bilgisayar listeden düşer. Her hesap bağlantısı için tek kullanımlık bir izin doğrulanır. Doğrudan bağlantı kurulamazsa hesap hizmeti şifreli verileri HTTPS üzerinden aktarır. Her iki yolda da TLS 1.3 oturumu iPhone ile PC arasında kurulur. Hesapla bağlantı kurmak modemde yönlendirme açmaz.

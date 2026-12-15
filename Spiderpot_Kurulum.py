@@ -109,6 +109,8 @@ class SpiderpotBuilderApp:
         self.btn_build = ttk.Button(footer, text="Kaydet ve Devam Et" if self.setup_finish else "Kaydet ve Başlat", command=self.start_build,
                                     style="Setup.TButton", default="active")
         self.btn_build.pack(side="right", padx=(0, px(9)))
+        ttk.Button(footer, text="Telefon eşleştir", command=lambda: self.start_runtime(None, '--phone'),
+                   style="Setup.TButton").pack(side="left", padx=(0, px(6)))
         ttk.Button(footer, text="Gizlilik", command=lambda: show_privacy(root), style="Setup.TButton").pack(side="left")
         if self.standalone:
             from spiderpot_upgrade import saved_installer

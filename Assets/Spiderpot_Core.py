@@ -227,6 +227,7 @@ class SpiderpotViewer:
             lbl.config(image=image or '', text=text, fg="white", font=("Arial", 24),
                        compound=tk.NONE, padx=0, pady=0)
             win.deiconify()
+            win.lift()
         self.capture_images.clear()
         self.is_visible = True
         if mode_spider:
@@ -335,6 +336,7 @@ class SpiderpotApp:
         self.input_listener = keyboard.Listener(win32_event_filter=self._filter_keyboard)
         self.input_listener.start()
         self.root.after(15, self._process_keys)
+        self.root.after(750, self.restore_remote_access)
         
         # Camera remains closed until an explicitly enabled trap receives input.
 
@@ -432,7 +434,13 @@ class SpiderpotApp:
         if hasattr(self, 'tray_icon') and self.tray_icon:
             status = "Aktif" if self.is_active else "Pasif"
             self.tray_icon.icon = circular_icon(active=self.is_active)
-            self.tray_icon.title = f"Spiderpot ({status}) · Kamera {'açık' if self.camera_allowed() else 'kapalı'}"
+            remote_note = ""
+            panel = getattr(self, "remote_panel", None)
+            if panel is not None and getattr(panel, "host", None) is not None:
+                remote_note = " · iPhone bağlı" if panel.host.connected else " · Uzaktan erişim açık"
+            self.tray_icon.title = (
+                f"Spiderpot ({status}){remote_note} · Kamera {'açık' if self.camera_allowed() else 'kapalı'}"
+            )[:127]
 
     def open_settings(self):
         self.close_tutorial()
@@ -441,23 +449,72 @@ class SpiderpotApp:
         self.real_quit()
 
     def open_dashboard(self):
-        if self.dashboard is None or not self.dashboard.winfo_exists():
-            from spiderpot_dashboard import Dashboard
-            self.dashboard = Dashboard(self)
-        self.dashboard.deiconify()
-        self.dashboard.lift()
+        self.open_remote_panel()
+        self.dashboard = self.remote_panel
 
     def close_dashboard(self):
-        if self.dashboard is not None and self.dashboard.winfo_exists():
+        panel = getattr(self, "remote_panel", None)
+        if panel is not None and panel.winfo_exists():
+            panel.hide()
+        elif self.dashboard is not None and self.dashboard.winfo_exists():
             self.dashboard.destroy()
         self.dashboard = None
 
+    def poll_phone(self, signal):
+        if self.closed:
+            return
+        try:
+            # Leave the event pending until the user leaves the protection mode.
+            if not self.is_active and self.pending_mode is None and signal.take():
+                self.open_remote_panel()
+        finally:
+            if not self.closed:
+                self.root.after(200, self.poll_phone, signal)
+
+    def restore_remote_access(self):
+        if self.closed:
+            return
+        from spiderpot_remote_panel import RemotePanel
+        saved = RemotePanel.load_auto_share()
+        if saved is not None and saved.get("enabled") is False:
+            return
+        if self.remote_panel is None or not self.remote_panel.winfo_exists():
+            panel = RemotePanel(self)
+            panel.withdraw()
+            if not panel.account:
+                panel.destroy()
+                return
+            self.remote_panel = panel
+        else:
+            panel = self.remote_panel
+            if not panel.account:
+                return
+        mouse_ok = True if saved is None else bool(saved.get("mouse", saved.get("control", True)))
+        keyboard_ok = True if saved is None else bool(saved.get("keyboard", saved.get("control", True)))
+        panel.allow_mouse.set(mouse_ok)
+        panel.allow_keyboard.set(keyboard_ok)
+        if panel.host is None:
+            panel.toggle_host()
+        if panel.host is not None:
+            panel.apply_permission_checkboxes()
+
     def open_remote_panel(self):
-        if self.remote_panel is None:
+        if self.remote_panel is None or not self.remote_panel.winfo_exists():
             from spiderpot_remote_panel import RemotePanel
             self.remote_panel = RemotePanel(self)
-        self.remote_panel.deiconify()
-        self.remote_panel.lift()
+        self.dashboard = self.remote_panel
+        panel = self.remote_panel
+        if hasattr(panel, "refresh_dashboard_state"):
+            panel.refresh_dashboard_state()
+        panel.deiconify()
+        # A withdrawn or minimized panel can otherwise remain behind other windows.
+        topmost = panel.attributes("-topmost")
+        try:
+            panel.attributes("-topmost", True)
+            panel.lift()
+            panel.focus_force()
+        finally:
+            panel.attributes("-topmost", topmost)
 
     def open_gallery(self):
         show_captures(tk.Toplevel(self.root), store=self.capture_store)
@@ -622,6 +679,21 @@ class SpiderpotApp:
         if self.is_active and key_vk(key) not in MODIFIER_VKS:
             self.capture_photo()
 
+    def set_remote_mode(self, mode):
+        if self.closed:
+            return
+        if mode == "off":
+            self.stop_system()
+            return
+        if mode not in ("spider", "black", "invisible"):
+            return
+        if self.tutorial is not None:
+            self.close_tutorial()
+        self.close_dashboard()
+        self.cancel_countdown()
+        self.card.hide()
+        self.activate(mode)
+
     def start_system(self, mode):
         self.close_dashboard()
         if self.tutorial is not None:
@@ -730,7 +802,7 @@ class SpiderpotApp:
 
     def real_quit(self):
         if self.remote_panel is not None:
-            self.remote_panel.stop()
+            self.remote_panel.stop(preserve_auto=True)
         allow_sleep()
         self.close_tutorial()
         self.stop_system(summary=False)

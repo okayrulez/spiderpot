@@ -5,6 +5,7 @@ import json
 import select
 import socket
 import threading
+import time
 from urllib.parse import urlsplit
 
 from spiderpot_account import ORIGIN, TOKEN, trusted_service
@@ -76,7 +77,13 @@ class PublisherRelay:
         self.listener = _Channel(self.presence.account)
         self.active = None
         self.thread = threading.Thread(target=self._accept, daemon=True)
-        self.status = ""
+        self.status = "İnternet aktarımı kontrol ediliyor…"
+        self._ready_until = 0
+
+    @property
+    def ready(self):
+        return (not self.stopped.is_set() and self.presence.live
+                and time.monotonic() < self._ready_until)
 
     def start(self):
         self.thread.start()
@@ -92,11 +99,13 @@ class PublisherRelay:
         try:
             while not self.stopped.is_set():
                 if not self.presence.live or self.host.connected:
+                    self._ready_until = 0
                     self.stopped.wait(0.4)
                     continue
                 try:
                     relay_id = self.listener.post("accept", pin=self.host.pin)
-                    self.status = ""
+                    self._ready_until = time.monotonic() + 12
+                    self.status = "iPhone’da Bilgisayarlarım listesini yenileyip bu PC’yi seç."
                     if relay_id is None:
                         continue
                     try:
@@ -105,15 +114,24 @@ class PublisherRelay:
                             self.active.run()
                     finally:
                         self.active = None
-                        # A broken send/receive channel must not swallow the close signal.
-                        closing = _Channel(self.presence.account, timeout=3)
-                        try:
-                            closing.post("close", relay=relay_id)
-                        except _FAILURES:
-                            pass
-                        finally:
-                            closing.close()
+                        self._ready_until = 0
+                        self.status = "İnternet aktarımı kontrol ediliyor…"
+                        # A broken send/receive channel must not swallow the close signal,
+                        # and closing an old room must not delay re-arming /accept.
+                        def close_room(room=relay_id, account=self.presence.account):
+                            closing = _Channel(account, timeout=3)
+                            try:
+                                closing.post("close", relay=room)
+                            except _FAILURES:
+                                pass
+                            finally:
+                                closing.close()
+                        if self.stopped.is_set():
+                            close_room()
+                        else:
+                            threading.Thread(target=close_room, daemon=True).start()
                 except _FAILURES:
+                    self._ready_until = 0
                     self.listener.close()
                     self.status = "İnternet üzerinden bağlantı yenileniyor…"
                     self.stopped.wait(2)
@@ -164,13 +182,15 @@ class _Session:
     def run(self):
         host = self.owner.host
         incoming = threading.Thread(target=self._receive, daemon=True)
+        handler = None
         try:
             if not self.live or not host.workers.acquire(blocking=False):
                 self.server.close()
                 return
             try:
-                threading.Thread(target=host._handle, args=(self.server,), kwargs={"relayed": True},
-                                 daemon=True).start()
+                handler = threading.Thread(target=host._handle, args=(self.server,),
+                                           kwargs={"relayed": True}, daemon=True)
+                handler.start()
             except RuntimeError:
                 self.server.close()
                 host.workers.release()
@@ -196,3 +216,5 @@ class _Session:
             self.writer.close()
             if incoming.ident is not None:
                 incoming.join(timeout=0.5)
+            if handler is not None and handler.ident is not None:
+                handler.join(timeout=1.0)

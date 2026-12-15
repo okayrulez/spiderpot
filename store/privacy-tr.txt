@@ -1,5 +1,5 @@
 Spiderpot Gizlilik Politikası
-Sürüm 1.0.16
+Sürüm 1.0.18
 
 Geliştirici: Okay Dedeoğlu
 Destek ve gizlilik talepleri: https://github.com/okayrulez/spiderpot/issues

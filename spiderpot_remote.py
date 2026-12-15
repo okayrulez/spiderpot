@@ -1,6 +1,7 @@
 """Direct TLS transport for an explicitly enabled Spiderpot session."""
 
 import base64
+import errno
 from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
@@ -132,19 +133,18 @@ def _request(connection, timeout):
 def _response(connection, value, frame=b""):
     header = json.dumps({**value, "bytes": len(frame)}, separators=(",", ":")).encode()
     connection.settimeout(4)
-    connection.sendall(struct.pack(">I", len(header)) + header)
-    if frame:
-        connection.sendall(frame)
+    connection.sendall(struct.pack(">I", len(header)) + header + (frame or b""))
 
 
 class DirectHost:
     def __init__(self, folder, protect, capture, input_event, *, port=PORT, bind=None,
-                 presence=None):
+                 presence=None, mode_state=None):
         context, pin = host_identity(folder, protect)
         self.pin = pin
         self.context = context
         self.capture = capture
         self.input_event = input_event
+        self.mode_state = mode_state
         self.device_file = folder / "paired-phone.sha256"
         self.device_hash = self.device_file.read_text("ascii").strip() if self.device_file.exists() else ""
         self.lock = threading.Lock()
@@ -152,6 +152,7 @@ class DirectHost:
         self.connections = set()
         self.closed = threading.Event()
         self.session = None
+        self.screen_state = "idle"
         self.presence = presence
         self.relay = None
         self.relayed = False
@@ -160,7 +161,18 @@ class DirectHost:
         self.control = False
         self.code = ""
         self.expiry = 0
-        self.listener = self._listen(port, bind)
+        try:
+            self.listener = self._listen(port, bind)
+        except OSError as error:
+            # Only the explicit account session can work without a LAN port.
+            if (not presence or bind is not None or port != PORT
+                    or (getattr(error, "winerror", None) or error.errno) not in (errno.EADDRINUSE, 10048)):
+                raise
+            self.listener = None
+            self.port = PORT
+            self.supports_ipv6 = False
+            presence.addresses = lambda: []
+            return
         self.port = self.listener.getsockname()[1]
         self.supports_ipv6 = self.listener.family == socket.AF_INET6
         threading.Thread(target=self._accept, daemon=True).start()
@@ -244,7 +256,8 @@ class DirectHost:
             self.relay.stop()
         if self.presence:
             self.presence.stop()
-        self.listener.close()
+        if self.listener is not None:
+            self.listener.close()
         with self.lock:
             self.code = ""
             self.account_control = self.control = False
@@ -310,6 +323,7 @@ class DirectHost:
             if self.session is not None:
                 return {"ok": False, "error": "busy"}
             self.session = connection
+            self.screen_state = "waiting"
             self.account_viewer = account
             self.relayed = relayed
             self.control = account and self.account_control
@@ -350,12 +364,19 @@ class DirectHost:
                     if self.closed.is_set() or (account and not self.presence.live):
                         break
                     if not jpeg or len(jpeg) > MAX_FRAME:
+                        self.screen_state = "unavailable"
                         self.revoke_control()
                         _response(connection, {"ok": False, "error": "screen_unavailable"})
                         continue
                     with self.lock:
                         control = self.control
-                    _response(connection, {"ok": True, "control": control}, jpeg)
+                    payload = {"ok": True, "control": control}
+                    if self.mode_state is not None:
+                        current_mode = self.mode_state()
+                        if current_mode in ("spider", "black", "invisible", "off"):
+                            payload["mode"] = current_mode
+                    _response(connection, payload, jpeg)
+                    self.screen_state = "sent"
                 elif message.get("type") == "input":
                     with self.lock:
                         allowed = (self.control and not self.closed.is_set() and self.session is connection
@@ -370,6 +391,7 @@ class DirectHost:
                 self.connections.discard(connection)
                 if self.session is connection:
                     self.session = None
+                    self.screen_state = "idle"
                     self.account_viewer = False
                     self.relayed = False
                     self.control = False

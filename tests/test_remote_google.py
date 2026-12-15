@@ -77,3 +77,38 @@ class GoogleHandoffTests(unittest.TestCase):
         self.assertEqual(self.complete(proof), 403)
         self.assertEqual(self.complete(self.proof(sub="different")), 403)
         self.assertEqual(self.server.result, proof)
+
+    def test_native_pkce_callback_and_token_exchange(self):
+        import io
+        import os
+        import tempfile
+        from unittest.mock import patch
+        import spiderpot_google as gmod
+        from spiderpot_support import crypt
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"SPIDERPOT_TEST_DATA": tmp}):
+            with gmod._PKCEServer() as pkce:
+                pending = gmod._pending_oauth_file()
+                pending.parent.mkdir(parents=True, exist_ok=True)
+                pending.write_bytes(crypt(json.dumps({
+                    "port": pkce.server_port,
+                    "state": pkce.state,
+                    "secret": pkce.secret,
+                }).encode("utf-8")))
+                bad_uri = f"{gmod.NATIVE_REDIRECT}?code=auth1234&state=wrong"
+                self.assertFalse(gmod.deliver_oauth_callback(bad_uri))
+                good_uri = f"{gmod.NATIVE_REDIRECT}?code=auth1234&state={pkce.state}"
+                import threading
+                t = threading.Thread(target=pkce.handle_request, daemon=True)
+                t.start()
+                self.assertTrue(gmod.deliver_oauth_callback(good_uri))
+                t.join(timeout=3)
+                self.assertEqual(pkce.code, "auth1234")
+                claims = {"nonce": pkce.nonce, "aud": gmod.NATIVE_CLIENT_ID}
+                jwt_payload = base64.urlsafe_b64encode(json.dumps(claims).encode()).rstrip(b"=").decode()
+                fake_jwt = f"hdr.{jwt_payload}.sig"
+                with patch("spiderpot_google.build_opener") as opener:
+                    opener.return_value.open.return_value.__enter__.return_value = io.BytesIO(
+                        json.dumps({"id_token": fake_jwt}).encode("utf-8")
+                    )
+                    self.assertEqual(gmod._exchange_pkce_code("auth1234", "verifier", pkce.nonce), fake_jwt)

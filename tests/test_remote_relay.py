@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
+from PIL import Image
 
 from spiderpot_account import Account, DesktopPresence, ORIGIN
 from spiderpot_relay import _Channel
@@ -155,9 +156,15 @@ class RelayTests(unittest.TestCase):
                     self.assertTrue(hello["ok"])
                     self.assertIs(hello["control"], False)
                     self.assertTrue(host.relayed)
+                    self.assertEqual(host.screen_state, "waiting")
                     backend.assert_called_once_with("computers/consume", {"pin": host.pin, "ticket": "T"*43},
                                                     presence.account)
+                    capture.return_value = b""
+                    self.assertEqual(exchange(stream, {"type": "frame"})[0]["error"], "screen_unavailable")
+                    self.assertEqual(host.screen_state, "unavailable")
+                    capture.return_value = frame
                     self.assertEqual(exchange(stream, {"type": "frame"})[1], frame)
+                    self.assertEqual(host.screen_state, "sent")
                     self.assertNotIn(b"private-image-fixture", b"".join(sent))
                     self.assertLessEqual(max(map(len, sent)), 262144)
                     event = {"type": "input", "action": "enter"}
@@ -175,14 +182,187 @@ class RelayTests(unittest.TestCase):
                 publisher.thread.join(timeout=3)
                 self.assertFalse(publisher.thread.is_alive())
 
+    def test_busy_local_port_does_not_publish_the_wrong_address_or_block_account_relay(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            storage = Path(tmp)
+            presence = DesktopPresence(self.account, lambda: ["192.168.1.2"])
+            with patch.object(DirectHost, "_listen", side_effect=OSError(10048, "busy")):
+                with self.assertRaises(OSError):
+                    DirectHost(storage, lambda b, **kw: b, lambda: b"", lambda event: False)
+                host = DirectHost(storage, lambda b, **kw: b, lambda: b"", lambda event: False,
+                                  presence=presence)
+            try:
+                self.assertIsNone(host.listener)
+                with patch("spiderpot_account._post", return_value={"ok": True}) as post:
+                    presence.announce(host.pin, host.port)
+                    self.assertEqual(post.call_args.args[1]["hosts"], [])
+                    self.assertTrue(post.call_args.args[1]["relay"])
+                    self.assertEqual(post.call_args.args[1]["port"], 49756)
+            finally:
+                host.close()
+
+    def test_registration_is_not_mobile_readiness_until_accept_succeeds(self):
+        from spiderpot_relay import PublisherRelay
+        presence = DesktopPresence(self.account, lambda: [])
+        presence.live_until = time.monotonic() + 90
+        owner = SimpleNamespace(presence=presence, connected=False, pin="a"*64)
+        publisher = PublisherRelay(owner)
+        self.assertFalse(publisher.ready)
+        accepting = threading.Event()
+        release = threading.Event()
+        def accept(operation, **kw):
+            if not accepting.is_set():
+                accepting.set()
+                return None
+            release.wait(2)
+            raise ConnectionError()
+        with patch.object(publisher.listener, "post", side_effect=accept):
+            publisher.start()
+            try:
+                self.assertTrue(accepting.wait(2))
+                for _ in range(100):
+                    if publisher.ready:
+                        break
+                    time.sleep(.01)
+                self.assertTrue(publisher.ready)
+                release.set()
+                for _ in range(100):
+                    if not publisher.ready:
+                        break
+                    time.sleep(.01)
+                self.assertFalse(publisher.ready)
+            finally:
+                release.set()
+                publisher.stop()
+                publisher.thread.join(timeout=3)
+
+    def test_first_relay_image_is_a_small_decodable_jpeg_and_local_image_keeps_resolution(self):
+        panel = SimpleNamespace(private=lambda: False, host=SimpleNamespace(relayed=True, screen_state="waiting"))
+        def image_size():
+            with patch("spiderpot_remote_panel.ImageGrab.grab", return_value=Image.new("RGB", (1920, 1080))):
+                data = RemotePanel.capture(panel)
+            with Image.open(io.BytesIO(data)) as decoded:
+                decoded.load()
+                self.assertEqual(decoded.format, "JPEG")
+                return decoded.size
+        self.assertEqual(image_size(), (960, 540))
+        panel.host.screen_state = "sent"
+        self.assertEqual(image_size(), (1280, 720))
+        panel.host.relayed = False
+        panel.host.screen_state = "waiting"
+        self.assertEqual(image_size(), (1280, 720))
+
     def test_privacy_modes_block_both_capture_and_input(self):
-        app = SimpleNamespace(is_active=False, pending_mode=False)
-        panel = SimpleNamespace(app=app, capture_blocked=False)
+        modes = []
+        app = SimpleNamespace(
+            is_active=False,
+            pending_mode=None,
+            active_mode=None,
+            root=None,
+            set_remote_mode=lambda m: (
+                modes.append(m),
+                setattr(app, "is_active", m != "off"),
+                setattr(app, "active_mode", None if m == "off" else m),
+            ),
+        )
+        panel = SimpleNamespace(app=app, capture_blocked=True, host=None)
         panel.private = lambda: RemotePanel.private(panel)
-        for owner, flag in ((app, "is_active"), (app, "pending_mode"), (panel, "capture_blocked")):
-            with self.subTest(flag=flag), patch("spiderpot_remote_panel.ImageGrab.grab") as grab:
-                setattr(owner, flag, True)
-                self.assertEqual(RemotePanel.capture(panel), b"")
-                self.assertFalse(RemotePanel.input_event(panel, {"action": "unknown"}))
-                grab.assert_not_called()
-                setattr(owner, flag, False)
+        panel.trap_active = lambda: RemotePanel.trap_active(panel)
+        panel.current_mode = lambda: RemotePanel.current_mode(panel)
+        panel.apply_remote_mode = lambda m: RemotePanel.apply_remote_mode(panel, m)
+        with patch("spiderpot_remote_panel.ImageGrab.grab") as grab:
+            self.assertEqual(RemotePanel.capture(panel), b"")
+            self.assertFalse(RemotePanel.input_event(panel, {"action": "mode", "mode": "black"}))
+            grab.assert_not_called()
+
+        # When capture_blocked is False, remote mode buttons switch Ctrl+1/2/3 & F12
+        # without interrupting screen capture or injecting synthetic keys into armed traps.
+        panel.capture_blocked = False
+        with patch("spiderpot_remote_panel.ImageGrab.grab", return_value=Image.new("RGB", (640, 360))), \
+                patch("pynput.keyboard.Controller") as kb_cls, \
+                patch("pynput.mouse.Controller") as mouse_cls:
+            self.assertTrue(RemotePanel.input_event(panel, {"action": "mode", "mode": "black"}))
+            self.assertEqual(panel.current_mode(), "black")
+            self.assertGreater(len(RemotePanel.capture(panel)), 100)
+            # Pointer/typing while trapped returns True without firing pynput into the trap:
+            self.assertTrue(RemotePanel.input_event(panel, {"action": "click", "x": 0.5, "y": 0.5}))
+            self.assertTrue(RemotePanel.input_event(panel, {"action": "text", "text": "test"}))
+            self.assertTrue(RemotePanel.input_event(panel, {"action": "enter"}))
+            kb_cls.assert_not_called()
+            mouse_cls.assert_not_called()
+            # Shortcut aliases Ctrl+1, Ctrl+3, and F12 also switch/exit modes directly:
+            self.assertTrue(RemotePanel.input_event(panel, {"action": "ctrl+1"}))
+            self.assertEqual(panel.current_mode(), "spider")
+            self.assertTrue(RemotePanel.input_event(panel, {"action": "ctrl+3"}))
+            self.assertEqual(panel.current_mode(), "invisible")
+            self.assertTrue(RemotePanel.input_event(panel, {"action": "f12"}))
+            self.assertEqual(panel.current_mode(), "off")
+            self.assertEqual(modes, ["black", "spider", "invisible", "off"])
+
+    def test_account_panel_streams_and_controls_without_optional_router_library(self):
+        import importlib
+        import sys
+        import tkinter as tk
+        import spiderpot_remote_panel as panel_mod
+        import spiderpot_router as router_mod
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = tk.Tk()
+            root.withdraw()
+            self.addCleanup(root.destroy)
+            with patch.dict("os.environ", {"SPIDERPOT_TEST_DATA": tmp}), \
+                    patch.dict(sys.modules, {"miniupnpc": None}):
+                importlib.reload(router_mod)
+                self.assertIsNone(router_mod.miniupnpc)
+                with patch.object(panel_mod, "miniupnpc", None):
+                    app = SimpleNamespace(root=root, config={}, is_active=False, pending_mode=False)
+                    self.account.save(Path(tmp) / "direct-remote" / "account.bin")
+                    panel = panel_mod.RemotePanel(app)
+                    self.addCleanup(panel.destroy)
+                    self.assertEqual(panel.internet.winfo_manager(), "")
+                    with patch.object(DirectHost, "_listen", side_effect=OSError(10048, "busy")), \
+                            patch.object(DesktopPresence, "start"), \
+                            patch.object(DirectHost, "start_relay"):
+                        panel.toggle_host()
+                    root.update()
+                    self.assertFalse(panel.capture_blocked)
+                    self.assertIsNotNone(panel.host)
+                    self.assertIsNone(panel.host.listener)
+                    fake_session = object()
+                    panel.host.session = fake_session
+                    panel.host.relayed = True
+                    panel.host.account_viewer = True
+                    panel.host.screen_state = "waiting"
+                    panel.refresh_badge()
+                    self.assertIsNone(panel.badge)
+                    self.assertIn("İlk görüntü gönderiliyor", panel.status.cget("text"))
+                    panel.host.screen_state = "sent"
+                    panel.account_grant.set(True)
+                    panel.capture_blocked = False
+                    panel.update_account_control()
+                    panel.refresh_badge()
+                    self.assertIn("Uzaktan kontrol aktif", panel.status.cget("text"))
+                    panel.host.screen_state = "unavailable"
+                    panel.refresh_badge()
+                    self.assertIn("Ekran alınamadı", panel.status.cget("text"))
+                    with patch("pynput.mouse.Controller") as mouse_cls, \
+                            patch("pynput.keyboard.Controller") as kb_cls, \
+                            patch("spiderpot_remote_panel.ctypes.windll.user32.GetSystemMetrics",
+                                  side_effect=lambda idx: 1920 if idx == 0 else 1080):
+                        self.assertTrue(panel.input_event({"action": "move", "x": 0.5, "y": 0.25}))
+                        self.assertEqual(mouse_cls.return_value.position, (960, 270))
+                        self.assertTrue(panel.input_event({"action": "click", "x": 0.1, "y": 0.2}))
+                        self.assertTrue(panel.input_event({"action": "right-click", "x": 0.1, "y": 0.2}))
+                        self.assertTrue(panel.input_event({"action": "scroll", "x": 0.5, "y": 0.5, "dy": -3}))
+                        mouse_cls.return_value.scroll.assert_called_once_with(0, -3)
+                        self.assertFalse(panel.input_event({"action": "scroll", "x": 0.5, "y": 0.5, "dy": 99}))
+                        self.assertFalse(panel.input_event({"action": "move", "x": 1.5, "y": 0.5}))
+                        self.assertTrue(panel.input_event({"action": "text", "text": "Merhaba 123"}))
+                        kb_cls.return_value.type.assert_called_once_with("Merhaba 123")
+                        for key in ("enter", "backspace", "escape", "tab", "left", "right", "up", "down"):
+                            self.assertTrue(panel.input_event({"action": key}))
+                        self.assertEqual(kb_cls.return_value.tap.call_count, 8)
+                    panel.host.session = None
+                    panel.stop()
+                    self.assertIsNone(panel.host)
+            importlib.reload(router_mod)

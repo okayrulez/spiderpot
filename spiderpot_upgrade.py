@@ -16,11 +16,61 @@ import winreg
 import psutil
 
 PRODUCT_ID = 'okayrulez.spiderpot'
-VERSION = '1.0.16'
+VERSION = '1.0.19'
 LEGACY_NAMES = {'spiderpot.exe', 'spiderpot_sistem.exe'}
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 UNINSTALL_KEY = r'Software\Microsoft\Windows\CurrentVersion\Uninstall\Spiderpot'
 RUNTIME_MUTEXES = ('Local\\Spiderpot.Runtime.v1', 'Local\\Spiderpot_Mutex_Lock', 'Global\\Spiderpot_Mutex_Lock')
+PHONE_EVENT = 'Local\\Spiderpot.ShowPhoneWindow.v1'
+
+
+class PhoneSignal:
+    """Auto-reset event in this Windows session. No payload or remote commands."""
+
+    @staticmethod
+    def _api():
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel.CreateEventW.restype = wintypes.HANDLE
+        kernel.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+        kernel.OpenEventW.restype = wintypes.HANDLE
+        kernel.SetEvent.argtypes = [wintypes.HANDLE]
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        return kernel
+
+    def __init__(self, initial=False):
+        self.kernel = self._api()
+        self.handle = self.kernel.CreateEventW(None, False, initial, PHONE_EVENT)
+        if not self.handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    @classmethod
+    def request(cls, wait=False):
+        kernel = cls._api()
+        # The first process may have just acquired its mutex and be creating the event.
+        deadline = time.monotonic() + (1 if wait else 0)
+        while True:
+            handle = kernel.OpenEventW(0x0002, False, PHONE_EVENT)  # EVENT_MODIFY_STATE
+            if handle:
+                try:
+                    return bool(kernel.SetEvent(handle))
+                finally:
+                    kernel.CloseHandle(handle)
+            if ctypes.get_last_error() != 2 or time.monotonic() >= deadline:
+                return False
+            time.sleep(0.025)
+
+    def take(self):
+        return self.kernel.WaitForSingleObject(self.handle, 0) == 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.kernel.CloseHandle(self.handle)
+        self.handle = None
 
 
 class Mutex:

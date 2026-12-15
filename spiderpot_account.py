@@ -16,7 +16,7 @@ from spiderpot_support import crypt
 
 
 ORIGIN = "https://super-blueviolet-weasel-67.hostingersite.com"
-TOKEN = re.compile(r"[A-Za-z0-9_-]{43}")
+TOKEN = re.compile(r"[A-Za-z0-9_-]{43,192}")
 NETWORKS = tuple(ipaddress.ip_network(net) for net in (
     "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10"))
 
@@ -112,9 +112,9 @@ class Account:
         return None
 
     def save(self, path):
-        if self.scheme != "Bearer":
-            raise ValueError("Bildirim adresi ayrı olarak saklanır.")
-        data = {"origin": ORIGIN, "token": self.token, "label": self.label}
+        if self.scheme not in ("Bearer", "Recipient"):
+            raise ValueError("Geçersiz oturum türü.")
+        data = {"origin": ORIGIN, "token": self.token, "label": self.label, "scheme": self.scheme}
         protected = crypt(json.dumps(data).encode("utf-8"))
         path.parent.mkdir(parents=True, exist_ok=True)
         temp = path.with_suffix(".tmp")
@@ -126,7 +126,7 @@ class Account:
         try:
             data = json.loads(crypt(path.read_bytes(), decrypt=True))
             if data["origin"] == ORIGIN and trusted_service():
-                return cls(data["label"], data["token"])
+                return cls(data["label"], data["token"], data.get("scheme", "Bearer"))
         except (OSError, ValueError, KeyError, TypeError):
             pass
         return None
@@ -189,7 +189,7 @@ class DesktopPresence:
         if _post("computers/announce", data, self.account).get("ok") is not True:
             raise AccountError()
         self.live_until = started + 90
-        self.status = "PC hesabında görünüyor. iPhone’dan bağlanabilirsin."
+        self.status = "PC hesabına kaydedildi."
 
     def start(self, pin, port, publish_lock=None):
         def publish():
@@ -210,7 +210,7 @@ class DesktopPresence:
                         self.live_until = 0
                 except (OSError, ValueError):
                     self.status = "Ağ adresleri yenilenemedi. Tekrar denenecek."
-                if self.stopped.wait(30):
+                if self.stopped.wait(30 if self.live else 5):
                     return
         finally:
             self.live_until = 0
