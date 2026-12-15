@@ -93,6 +93,7 @@ class RemotePanel(tk.Toplevel):
         self.badge = None
         self.qr_expiry = None
         self.badge_timer = None
+        self._mode_timer = None
         self.image = None
         self.capture_blocked = True
         self.mapping = None
@@ -106,6 +107,9 @@ class RemotePanel(tk.Toplevel):
         saved_prefs = self.load_auto_share()
         default_mouse = True if saved_prefs is None else bool(saved_prefs.get("mouse", True))
         default_keyboard = True if saved_prefs is None else bool(saved_prefs.get("keyboard", True))
+        self._mouse_enabled = default_mouse
+        self._keyboard_enabled = default_keyboard
+        self._mode_queue = SimpleQueue()
         self.login_job = None
         self.displayed_session = None
 
@@ -298,6 +302,38 @@ class RemotePanel(tk.Toplevel):
         self.show_account()
         if not self.account:
             self.status.configure(text="Erişim kapalı · Başlamak için iPhone’daki hesabınla giriş yap", fg="#FFD580")
+        self._mode_timer = self.after(40, self._drain_mode_queue)
+
+    def destroy(self):
+        for attr in ("badge_timer", "_mode_timer", "qr_expiry", "mapping_timer"):
+            timer = getattr(self, attr, None)
+            if timer is not None:
+                try:
+                    self.after_cancel(timer)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
+        super().destroy()
+
+    def _drain_mode_queue(self):
+        self._mode_timer = None
+        if not self.winfo_exists():
+            return
+        setter = getattr(self.app, "set_remote_mode", None)
+        while True:
+            try:
+                target_mode = self._mode_queue.get_nowait()
+            except Empty:
+                break
+            if setter is not None:
+                setter(target_mode)
+        self._mode_timer = self.after(40, self._drain_mode_queue)
+
+    def set_permission_flags(self, mouse_ok, keyboard_ok):
+        self._mouse_enabled = bool(mouse_ok)
+        self._keyboard_enabled = bool(keyboard_ok)
+        self.allow_mouse.set(self._mouse_enabled)
+        self.allow_keyboard.set(self._keyboard_enabled)
 
     def refresh_dashboard_state(self):
         is_active = bool(getattr(self.app, "is_active", False))
@@ -389,8 +425,7 @@ class RemotePanel(tk.Toplevel):
             ).pack(anchor="w", pady=(4, 0))
 
     def _activate_after_signin(self):
-        self.allow_mouse.set(True)
-        self.allow_keyboard.set(True)
+        self.set_permission_flags(True, True)
         if self.host is None:
             self.toggle_host()
         if self.host is not None:
@@ -612,6 +647,8 @@ class RemotePanel(tk.Toplevel):
                 return
             mouse_ok = bool(self.allow_mouse.get())
             keyboard_ok = bool(self.allow_keyboard.get())
+            self._mouse_enabled = mouse_ok
+            self._keyboard_enabled = keyboard_ok
             payload = {
                 "enabled": bool(enabled),
                 "control": bool(mouse_ok or keyboard_ok),
@@ -773,6 +810,11 @@ class RemotePanel(tk.Toplevel):
 
         if hasattr(self.app, "update_tray_icon"):
             self.app.update_tray_icon()
+        if self.badge_timer is not None:
+            try:
+                self.after_cancel(self.badge_timer)
+            except Exception:
+                pass
         self.badge_timer = self.after(400, self.refresh_badge)
 
     def clear_qr(self):
@@ -788,7 +830,9 @@ class RemotePanel(tk.Toplevel):
     def allow_capture(self):
         self.capture_blocked = self.host is None or self.image is not None or bool(self.login_job)
         if not self.capture_blocked and self.host is not None and self.host.presence is not None:
-            want = bool(self.allow_mouse.get() or self.allow_keyboard.get())
+            self._mouse_enabled = bool(self.allow_mouse.get())
+            self._keyboard_enabled = bool(self.allow_keyboard.get())
+            want = bool(self._mouse_enabled or self._keyboard_enabled)
             self.account_grant.set(self.host.set_account_control(want))
 
     def make_qr(self):
@@ -913,7 +957,9 @@ class RemotePanel(tk.Toplevel):
         self.control.set(self.host.set_control(requested, session=self.displayed_session))
 
     def apply_permission_checkboxes(self):
-        want = bool(self.allow_mouse.get() or self.allow_keyboard.get())
+        self._mouse_enabled = bool(self.allow_mouse.get())
+        self._keyboard_enabled = bool(self.allow_keyboard.get())
+        want = bool(self._mouse_enabled or self._keyboard_enabled)
         if not want:
             self._release_held_mouse()
         if self.host is not None and self.host.presence is not None:
@@ -927,8 +973,7 @@ class RemotePanel(tk.Toplevel):
 
     def update_account_control(self):
         want = bool(self.account_grant.get())
-        self.allow_mouse.set(want)
-        self.allow_keyboard.set(want)
+        self.set_permission_flags(want, want)
         if self.host is None:
             self.account_grant.set(False)
             return
@@ -941,8 +986,7 @@ class RemotePanel(tk.Toplevel):
         self._release_held_mouse()
         if self.host is not None:
             self.host.revoke_control()
-        self.allow_mouse.set(False)
-        self.allow_keyboard.set(False)
+        self.set_permission_flags(False, False)
         self.account_grant.set(False)
         self.control.set(False)
         self.revoke.pack_forget()
@@ -1009,14 +1053,19 @@ class RemotePanel(tk.Toplevel):
     def apply_remote_mode(self, mode):
         if mode not in ("spider", "black", "invisible", "off"):
             return False
+        app_queue = getattr(self.app, "remote_mode_events", None)
+        if app_queue is not None:
+            app_queue.put(mode)
+            return True
+        panel_queue = getattr(self, "_mode_queue", None)
+        root = getattr(self.app, "root", None)
+        if panel_queue is not None and root is not None:
+            panel_queue.put(mode)
+            return True
         setter = getattr(self.app, "set_remote_mode", None)
         if setter is None:
             return False
-        root = getattr(self.app, "root", None)
-        if root is not None:
-            root.after(0, setter, mode)
-        else:
-            setter(mode)
+        setter(mode)
         return True
 
     def capture(self):
@@ -1037,15 +1086,19 @@ class RemotePanel(tk.Toplevel):
         host = getattr(self, "host", None)
         if host is not None and not getattr(host, "account_viewer", True):
             return True
-        var = getattr(self, "allow_mouse", None)
-        return True if var is None else bool(var.get())
+        flag = getattr(self, "_mouse_enabled", None)
+        if flag is not None:
+            return bool(flag)
+        return True
 
     def _keyboard_permitted(self):
         host = getattr(self, "host", None)
         if host is not None and not getattr(host, "account_viewer", True):
             return True
-        var = getattr(self, "allow_keyboard", None)
-        return True if var is None else bool(var.get())
+        flag = getattr(self, "_keyboard_enabled", None)
+        if flag is not None:
+            return bool(flag)
+        return True
 
     def input_event(self, message):
         if self.private():

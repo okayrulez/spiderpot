@@ -236,10 +236,12 @@ class DirectHostTests(unittest.TestCase):
         self.assertIs(Dashboard, RemotePanel)
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, SPIDERPOT_TEST_DATA=tmp):
             panel = RemotePanel.__new__(RemotePanel)
-            panel.app = Mock(is_active=False, pending_mode=None, active_mode=None, root=None)
+            panel.app = Mock(is_active=False, pending_mode=None, active_mode=None, root=None, remote_mode_events=None)
             panel.capture_blocked = False
             panel.host = Mock(account_viewer=True)
             panel._mouse_held = False
+            panel._mouse_enabled = True
+            panel._keyboard_enabled = True
             panel.auto_share_path = Path(tmp) / "direct-remote" / "auto-share.bin"
             panel.account = Account("okaydedeogl@gmail.com", "S" * 43)
 
@@ -277,11 +279,71 @@ class DirectHostTests(unittest.TestCase):
                 panel.app.set_remote_mode.assert_called_with("black")
 
                 # Disabling mouse blocks mouse while keeping keyboard active
-                panel.allow_mouse.set(False)
+                panel.set_permission_flags(False, True)
                 self.assertFalse(panel.input_event({"action": "click", "x": 0.5, "y": 0.5}))
                 self.assertTrue(panel.input_event({"action": "key", "key": "escape"}))
 
                 # Disabling keyboard blocks keyboard & remote modes
-                panel.allow_keyboard.set(False)
+                panel.set_permission_flags(False, False)
                 self.assertFalse(panel.input_event({"action": "key", "key": "escape"}))
                 self.assertFalse(panel.input_event({"action": "mode", "mode": "off"}))
+
+    def test_worker_thread_input_never_deadlocks_with_tk_refresh_badge(self):
+        import os
+        import tkinter as tk
+        from types import SimpleNamespace
+        from spiderpot_remote_panel import RemotePanel
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, SPIDERPOT_TEST_DATA=tmp):
+            root = tk.Tk()
+            root.withdraw()
+            self.addCleanup(root.destroy)
+            modes = []
+            app = SimpleNamespace(
+                root=root, config={}, is_active=False, pending_mode=None, active_mode=None,
+                set_remote_mode=lambda m: modes.append(m),
+            )
+            Account("okaydedeogl@gmail.com", "S" * 43).save(Path(tmp) / "direct-remote" / "account.bin")
+            panel = RemotePanel(app)
+            self.addCleanup(panel.destroy)
+            with patch.object(DirectHost, "_listen", side_effect=OSError(10048, "busy")), \
+                    patch.object(DesktopPresence, "start"), \
+                    patch.object(DirectHost, "start_relay"):
+                panel.toggle_host()
+            root.update()
+            panel.host.session = object()
+            panel.host.account_viewer = True
+            panel.host.set_account_control(True)
+
+            errors = []
+            done = threading.Event()
+
+            def worker():
+                try:
+                    with patch("pynput.mouse.Controller"), \
+                            patch("pynput.keyboard.Controller"), \
+                            patch("ctypes.windll.user32.GetSystemMetrics", return_value=1000):
+                        for _ in range(60):
+                            with panel.host.lock:
+                                ok = bool(panel.host.control)
+                            if ok:
+                                panel.input_event({"action": "move", "x": 0.5, "y": 0.5})
+                                panel.input_event({"action": "click", "x": 0.5, "y": 0.5})
+                                panel.input_event({"action": "mode", "mode": "black"})
+                                panel.input_event({"action": "mode", "mode": "off"})
+                except Exception as exc:
+                    errors.append(exc)
+                finally:
+                    done.set()
+
+            thread = threading.Thread(target=worker, daemon=True)
+            thread.start()
+            deadline = time.monotonic() + 5.0
+            while not done.is_set() and time.monotonic() < deadline:
+                panel.refresh_badge()
+                root.update()
+                time.sleep(0.005)
+            self.assertTrue(done.is_set(), "Worker thread deadlocked with Tk main thread!")
+            self.assertEqual(errors, [])
+            panel._drain_mode_queue()
+            self.assertIn("black", modes)

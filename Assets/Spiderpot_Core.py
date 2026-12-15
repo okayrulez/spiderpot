@@ -313,6 +313,7 @@ class SpiderpotApp:
         self.mouse_listener = None
         self.input_listener = None
         self.key_events = SimpleQueue()
+        self.remote_mode_events = SimpleQueue()
         self.suppressed_keys = set()
         self.passed_keys = set()
         
@@ -395,6 +396,13 @@ class SpiderpotApp:
         if self.closed:
             return
         try:
+            if hasattr(self, "remote_mode_events"):
+                while True:
+                    try:
+                        remote_mode = self.remote_mode_events.get_nowait()
+                    except Empty:
+                        break
+                    self.set_remote_mode(remote_mode)
             for _ in range(128):
                 try:
                     key, modifiers = self.key_events.get_nowait()
@@ -491,8 +499,7 @@ class SpiderpotApp:
                 return
         mouse_ok = True if saved is None else bool(saved.get("mouse", saved.get("control", True)))
         keyboard_ok = True if saved is None else bool(saved.get("keyboard", saved.get("control", True)))
-        panel.allow_mouse.set(mouse_ok)
-        panel.allow_keyboard.set(keyboard_ok)
+        panel.set_permission_flags(mouse_ok, keyboard_ok)
         if panel.host is None:
             panel.toggle_host()
         if panel.host is not None:

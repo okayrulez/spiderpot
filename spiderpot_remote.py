@@ -379,8 +379,9 @@ class DirectHost:
                     self.screen_state = "sent"
                 elif message.get("type") == "input":
                     with self.lock:
-                        allowed = (self.control and not self.closed.is_set() and self.session is connection
-                                   and self.input_event(message))
+                        allowed = bool(self.control and not self.closed.is_set() and self.session is connection)
+                    if allowed:
+                        allowed = bool(self.input_event(message))
                     _response(connection, {"ok": bool(allowed), "error": "" if allowed else "input_disabled"})
                 else:
                     break
