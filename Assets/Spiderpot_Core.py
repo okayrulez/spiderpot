@@ -446,6 +446,8 @@ class SpiderpotApp:
             panel = getattr(self, "remote_panel", None)
             if panel is not None and getattr(panel, "host", None) is not None:
                 remote_note = " · iPhone bağlı" if panel.host.connected else " · Uzaktan erişim açık"
+            elif panel is not None and getattr(panel, "standby", None) is not None:
+                remote_note = " · iPhone için hazır"
             self.tray_icon.title = (
                 f"Spiderpot ({status}){remote_note} · Kamera {'açık' if self.camera_allowed() else 'kapalı'}"
             )[:127]
@@ -500,10 +502,7 @@ class SpiderpotApp:
         mouse_ok = True if saved is None else bool(saved.get("mouse", saved.get("control", True)))
         keyboard_ok = True if saved is None else bool(saved.get("keyboard", saved.get("control", True)))
         panel.set_permission_flags(mouse_ok, keyboard_ok)
-        if panel.host is None:
-            panel.toggle_host()
-        if panel.host is not None:
-            panel.apply_permission_checkboxes()
+        panel.enter_standby()
 
     def open_remote_panel(self):
         if self.remote_panel is None or not self.remote_panel.winfo_exists():
@@ -809,7 +808,7 @@ class SpiderpotApp:
 
     def real_quit(self):
         if self.remote_panel is not None:
-            self.remote_panel.stop(preserve_auto=True)
+            self.remote_panel.shutdown()
         allow_sleep()
         self.close_tutorial()
         self.stop_system(summary=False)

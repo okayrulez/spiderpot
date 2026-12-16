@@ -15,10 +15,10 @@ from PIL import ImageGrab, ImageTk
 import psutil
 import qrcode
 
-from spiderpot_account import Account, DesktopPresence, ORIGIN
+from spiderpot_account import Account, DesktopPresence, ORIGIN, Standby
 from spiderpot_guide_art import guide_scene
 from spiderpot_mail import MailClient, MailError
-from spiderpot_remote import DirectHost, PORT, checked_host, encode_pairing
+from spiderpot_remote import DirectHost, PORT, checked_host, encode_pairing, host_identity
 from spiderpot_router import RouterMapping, miniupnpc
 from spiderpot_support import circular_icon, crypt, data_dir, resource, shortcut_label
 from spiderpot_tutorial import ACCENT, BACKGROUND, BORDER, MODES, MUTED, TEXT, button, label
@@ -29,6 +29,8 @@ REMOTE_MODES = {
     "ctrl+3": "invisible",
     "f12": "off",
 }
+# Access opened by the phone closes again after this long without a viewer.
+IDLE_SECONDS = 600
 MODE_NAMES = {
     "spider": "Duvar kâğıdı",
     "black": "Siyah ekran",
@@ -90,6 +92,9 @@ class RemotePanel(tk.Toplevel):
         super().__init__(app.root, bg=BACKGROUND)
         self.app = app
         self.host = None
+        self.standby = None
+        self._idle_since = None
+        self._keep_open = False
         self.badge = None
         self.qr_expiry = None
         self.badge_timer = None
@@ -110,6 +115,7 @@ class RemotePanel(tk.Toplevel):
         self._mouse_enabled = default_mouse
         self._keyboard_enabled = default_keyboard
         self._mode_queue = SimpleQueue()
+        self._wake_queue = SimpleQueue()
         self.login_job = None
         self.displayed_session = None
 
@@ -198,7 +204,7 @@ class RemotePanel(tk.Toplevel):
         )
         self.legacy_button.pack(side="right")
         self.toggle = tk.Button(
-            banner_top, text="Erişimi aç", command=self.toggle_host,
+            banner_top, text="Uzaktan erişimi aç", command=self.toggle_access,
             font=("Segoe UI", 9, "bold"), bg="#287050", fg="white", activebackground="#1E583E",
             activeforeground="white", bd=0, padx=11, pady=3, cursor="hand2"
         )
@@ -327,6 +333,14 @@ class RemotePanel(tk.Toplevel):
                 break
             if setter is not None:
                 setter(target_mode)
+        while True:
+            try:
+                source = self._wake_queue.get_nowait()
+            except Empty:
+                break
+            # Ignore a request that arrived while access was being turned off.
+            if source is self.standby:
+                self.open_host(quiet=True)
         self._mode_timer = self.after(40, self._drain_mode_queue)
 
     def set_permission_flags(self, mouse_ok, keyboard_ok):
@@ -371,11 +385,12 @@ class RemotePanel(tk.Toplevel):
     def show_account(self):
         section = self.account_area
         can_toggle = bool(self.account or self.host)
+        enabled = bool(self.host or self.standby)
         self.toggle.configure(
             state="normal" if can_toggle else "disabled",
-            text="Erişimi duraklat" if self.host else "Erişimi aç",
-            bg="#8B3042" if self.host else "#287050",
-            activebackground="#6E2332" if self.host else "#1E583E",
+            text="Uzaktan erişimi kapat" if enabled else "Uzaktan erişimi aç",
+            bg="#8B3042" if enabled else "#287050",
+            activebackground="#6E2332" if enabled else "#1E583E",
         )
         self.legacy_access.pack_forget()
         if not (self.account or self.host or self.login_job):
@@ -396,7 +411,7 @@ class RemotePanel(tk.Toplevel):
             return
         if self.host:
             tk.Label(
-                section, text="QR erişimi açık. Hesaba geçmek için önce erişimi duraklat.",
+                section, text="QR erişimi açık. Hesaba geçmek için önce erişimi kapat.",
                 bg="white", fg=TEXT, wraplength=520
             ).pack(anchor="w")
             return
@@ -426,10 +441,7 @@ class RemotePanel(tk.Toplevel):
 
     def _activate_after_signin(self):
         self.set_permission_flags(True, True)
-        if self.host is None:
-            self.toggle_host()
-        if self.host is not None:
-            self.apply_permission_checkboxes()
+        self.enter_standby()
 
     def use_recipient(self, account):
         if self.host or self.login_job:
@@ -651,6 +663,9 @@ class RemotePanel(tk.Toplevel):
             self._keyboard_enabled = keyboard_ok
             payload = {
                 "enabled": bool(enabled),
+                # Older versions also stored a pause here. Only this version's
+                # explicit off switch keeps the PC closed to the phone.
+                "explicit": True,
                 "control": bool(mouse_ok or keyboard_ok),
                 "mouse": mouse_ok,
                 "keyboard": keyboard_ok,
@@ -670,7 +685,7 @@ class RemotePanel(tk.Toplevel):
                 mouse_ok = bool(data.get("mouse", fallback))
                 keyboard_ok = bool(data.get("keyboard", fallback))
                 return {
-                    "enabled": data["enabled"],
+                    "enabled": data["enabled"] or data.get("explicit") is not True,
                     "control": bool(mouse_ok or keyboard_ok),
                     "mouse": mouse_ok,
                     "keyboard": keyboard_ok,
@@ -683,12 +698,44 @@ class RemotePanel(tk.Toplevel):
         self.clear_qr()
         self.withdraw()
 
-    def toggle_host(self, qr_only=False):
-        if self.login_job or not (self.host or self.account or qr_only):
+    def toggle_access(self):
+        """The one switch on this PC. While it is on, the phone opens access by itself."""
+        if self.host is not None or self.standby is not None:
+            self.stop()
+        else:
+            self.enter_standby()
+
+    def enter_standby(self):
+        if self.login_job or not self.account or self.host is not None or self.standby is not None:
             return
+        try:
+            _, pin = host_identity(data_dir() / "direct-remote", crypt)
+        except (OSError, ValueError) as error:
+            self.status.configure(text=f"Bağlantı kimliği hazırlanamadı. {error}", fg="#FFB4BD")
+            return
+        self.standby = Standby(self.account, lambda: available_hosts(False)[1], self._wake_queue.put)
+        self.save_auto_share(True)
+        self.standby.start(pin, PORT, self.publish_lock)
+        self.pair.configure(state="normal")
+        self.show_account()
+        self.show_badge()
+        if hasattr(self.app, "update_tray_icon"):
+            self.app.update_tray_icon()
+
+    def toggle_host(self, qr_only=False):
         if self.host is not None:
             self.stop()
+        else:
+            self._keep_open = True
+            self.open_host(qr_only)
+
+    def open_host(self, qr_only=False, *, quiet=False):
+        if self.login_job or self.host is not None or not (self.account or qr_only):
             return
+        if self.standby is not None:
+            self.standby.stop()
+            self.standby = None
+        self._idle_since = None
         presence = DesktopPresence(self.account, lambda: available_hosts(False)[1]) if self.account else None
         try:
             self.host = DirectHost(
@@ -696,7 +743,12 @@ class RemotePanel(tk.Toplevel):
                 presence=presence, mode_state=self.current_mode,
             )
         except (OSError, ValueError) as error:
-            messagebox.showerror("Spiderpot", f"Uzaktan erişim açılamadı.\n{error}", parent=self)
+            self._keep_open = False
+            # Nobody is at the PC to dismiss a dialog when the phone asked for access.
+            if not quiet:
+                messagebox.showerror("Spiderpot", f"Uzaktan erişim açılamadı.\n{error}", parent=self)
+            self.enter_standby()
+            self.status.configure(text=f"Uzaktan erişim açılamadı. {error}", fg="#FFB4BD")
             return
         self.remove.configure(state="normal")
         self.pair.configure(state="normal" if self.host.listener else "disabled")
@@ -735,6 +787,16 @@ class RemotePanel(tk.Toplevel):
     def refresh_badge(self):
         self.refresh_dashboard_state()
         if self.host is None:
+            if self.standby is not None:
+                ready = self.standby.ready
+                self.status.configure(
+                    text="Hazır · iPhone’dan bağlandığında erişim kendiliğinden açılır" if ready
+                    else "Hesap sunucusuna bağlanılıyor…", fg="#9EE6C1" if ready else "#FFD580")
+                self.presence_status.configure(text=self.standby.status)
+                self.badge_timer = self.after(1000, self.refresh_badge)
+            return
+        if self._idle_expired():
+            self.stop(preserve_auto=True, standby=True)
             return
         with self.host.lock:
             previous_session = self.displayed_session
@@ -817,6 +879,17 @@ class RemotePanel(tk.Toplevel):
                 pass
         self.badge_timer = self.after(400, self.refresh_badge)
 
+    def _idle_expired(self):
+        host = self.host
+        if (self._keep_open or host.presence is None or host.connected
+                or self.image is not None or self.mapping is not None or self.mapping_job is not None):
+            self._idle_since = None
+            return False
+        now = time.monotonic()
+        if self._idle_since is None:
+            self._idle_since = now
+        return now - self._idle_since >= IDLE_SECONDS
+
     def clear_qr(self):
         if self.qr_expiry is not None:
             self.after_cancel(self.qr_expiry)
@@ -836,6 +909,9 @@ class RemotePanel(tk.Toplevel):
             self.account_grant.set(self.host.set_account_control(want))
 
     def make_qr(self):
+        if self.host is None and self.standby is not None:
+            self._keep_open = True
+            self.open_host()
         if self.host is None or self.host.listener is None:
             return
         if self.host.connected:
@@ -935,8 +1011,8 @@ class RemotePanel(tk.Toplevel):
 
     def expire_mapping(self):
         self.mapping_timer = None
-        self.stop()
-        self.status.configure(text="Dış erişim süresi doldu. Yeniden başlatmak için Erişimi aç.", fg="#FFD580")
+        self.stop(preserve_auto=True, standby=True)
+        self.presence_status.configure(text="Modemdeki dış erişimin süresi doldu.")
 
     def expire_qr(self):
         self.qr_expiry = None
@@ -969,7 +1045,7 @@ class RemotePanel(tk.Toplevel):
         else:
             self.account_grant.set(False)
             if self.account:
-                self.save_auto_share(False)
+                self.save_auto_share(self.standby is not None)
 
     def update_account_control(self):
         want = bool(self.account_grant.get())
@@ -990,7 +1066,7 @@ class RemotePanel(tk.Toplevel):
         self.account_grant.set(False)
         self.control.set(False)
         self.revoke.pack_forget()
-        if self.host is not None and self.host.presence:
+        if self.standby is not None or (self.host is not None and self.host.presence):
             self.save_auto_share(True)
 
     def _release_held_mouse(self):
@@ -1003,8 +1079,19 @@ class RemotePanel(tk.Toplevel):
         except Exception:
             pass
 
-    def stop(self, *, preserve_auto=False):
+    def shutdown(self):
+        """Closing the app: nothing is left to answer the phone, so leave its list."""
+        presence = self.host.presence if self.host is not None else None
+        standby = self.standby
+        self.stop(preserve_auto=True)
+        worker = presence.thread if presence is not None else standby.farewell if standby is not None else None
+        if worker is not None:
+            worker.join(timeout=2)
+
+    def stop(self, *, preserve_auto=False, standby=False):
         self._release_held_mouse()
+        self._keep_open = False
+        self._idle_since = None
         if not preserve_auto:
             self.save_auto_share(False)
         self.capture_blocked = True
@@ -1017,7 +1104,12 @@ class RemotePanel(tk.Toplevel):
         if self.mapping is not None:
             self.release_mapping(self.mapping)
             self.mapping = None
+        if self.standby is not None:
+            self.standby.stop(withdraw=True)
+            self.standby = None
         if self.host is not None:
+            if standby and self.host.presence is not None:
+                self.host.presence.withdraw = False
             self.host.close()
             self.host = None
         if self.badge_timer is not None:
@@ -1035,9 +1127,11 @@ class RemotePanel(tk.Toplevel):
             widget.configure(state="disabled")
         for cb in (self.mouse_option, self.keyboard_option):
             cb.configure(state="normal")
-        self.status.configure(text="Uzaktan erişim duraklatıldı", fg="#FFD580")
+        self.status.configure(text="Uzaktan erişim kapalı · Telefonundan bağlanılamaz", fg="#FFD580")
         self.presence_status.configure(text="")
         self.show_account()
+        if standby:
+            self.enter_standby()
         if hasattr(self.app, "update_tray_icon"):
             self.app.update_tray_icon()
 
